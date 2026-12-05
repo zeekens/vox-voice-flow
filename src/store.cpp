@@ -1,0 +1,373 @@
+#include "store.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QUuid>
+
+namespace {
+
+constexpr int kMaxHistoryEntries = 500;
+
+QString resolveConfigDir(const QString &overrideDir) {
+    if (!overrideDir.isEmpty())
+        return overrideDir;
+    const QString env = qEnvironmentVariable("VOX_CONFIG_DIR");
+    if (!env.isEmpty())
+        return env;
+    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    if (base.isEmpty())
+        base = QDir::homePath() + QStringLiteral("/.config");
+    return base + QStringLiteral("/vox");
+}
+
+QString resolveDataDir(const QString &overrideDir) {
+    if (!overrideDir.isEmpty())
+        return overrideDir;
+    const QString env = qEnvironmentVariable("VOX_DATA_DIR");
+    if (!env.isEmpty())
+        return env;
+    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (base.isEmpty())
+        base = QDir::homePath() + QStringLiteral("/.local/share");
+    return base + QStringLiteral("/vox");
+}
+
+QString resolveRuntimeDir(const QString &overrideDir) {
+    if (!overrideDir.isEmpty())
+        return overrideDir;
+    const QString env = qEnvironmentVariable("VOX_RUNTIME_DIR");
+    if (!env.isEmpty())
+        return env;
+    QString base = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (base.isEmpty())
+        base = QDir::tempPath();
+    return base;
+}
+
+QString sanitizeBackend(const QString &value, const QStringList &allowed, const QString &fallback) {
+    return allowed.contains(value) ? value : fallback;
+}
+
+} // namespace
+
+Store::Store(const QString &configDir, const QString &dataDir, const QString &runtimeDir)
+    : m_configDir(resolveConfigDir(configDir)),
+      m_dataDir(resolveDataDir(dataDir)),
+      m_runtimeDir(resolveRuntimeDir(runtimeDir)) {}
+
+QList<Mode> Store::defaultModes() {
+    return {
+        {QStringLiteral("clean"),
+         QStringLiteral("Clean Dictation"),
+         QStringLiteral("Fix punctuation, capitalization, and filler words while preserving the speaker's exact "
+                        "meaning and spoken language (English or Swedish)."),
+         true},
+        {QStringLiteral("code-prompt"),
+         QStringLiteral("Code Prompt"),
+         QStringLiteral("Turn the spoken dictation into a concise, clear prompt for a coding agent. Preserve "
+                        "technical terms, symbols, filenames, and CLI commands accurately."),
+         true},
+        {QStringLiteral("casual"),
+         QStringLiteral("Casual Message"),
+         QStringLiteral("Rewrite into a natural, concise chat message while keeping the speaker's language and "
+                        "intent."),
+         true},
+        {QStringLiteral("formal"),
+         QStringLiteral("Formal Email"),
+         QStringLiteral("Rewrite into clear, polite, well-structured professional prose suitable for an email "
+                        "or document."),
+         true},
+        {QStringLiteral("translate-en"),
+         QStringLiteral("Translate to English"),
+         QStringLiteral("Transcribe the speech (whether Swedish or English) and output natural, polished English."),
+         true},
+        {QStringLiteral("translate-sv"),
+         QStringLiteral("Translate to Swedish"),
+         QStringLiteral("Transcribe the speech (whether English or Swedish) and output natural, polished Swedish "
+                        "with accurate å/ä/ö spelling."),
+         true},
+        {QStringLiteral("verbatim"),
+         QStringLiteral("Raw Verbatim"),
+         QStringLiteral("Transcribe faithfully word-for-word with minimal editing."),
+         true},
+    };
+}
+
+AppConfig Store::defaultConfig() {
+    AppConfig config;
+    config.modes = defaultModes();
+    config.vocabularyTerms = {
+        QStringLiteral("Omarchy"),
+        QStringLiteral("Superwhisper"),
+        QStringLiteral("Antigravity"),
+        QStringLiteral("Hyprland"),
+        QStringLiteral("Codex"),
+    };
+    config.replacements = {
+        {QStringLiteral("super whisper"), QStringLiteral("Superwhisper"), false},
+        {QStringLiteral("anti-gravity"), QStringLiteral("Antigravity"), false},
+    };
+    return config;
+}
+
+Mode Store::findMode(const AppConfig &config, const QString &modeId) {
+    for (const Mode &mode : config.modes) {
+        if (mode.id == modeId)
+            return mode;
+    }
+    if (!config.modes.isEmpty())
+        return config.modes.first();
+    return defaultModes().first();
+}
+
+QString Store::slugifyModeId(const QString &name) {
+    QString slug = name.trimmed().toLower();
+    slug.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QStringLiteral("-"));
+    slug.remove(QRegularExpression(QStringLiteral("^-+|-+$")));
+    if (slug.isEmpty())
+        slug = QStringLiteral("mode-") + QUuid::createUuid().toString(QUuid::Id128).left(8);
+    return slug;
+}
+
+AppConfig Store::loadConfig() const {
+    AppConfig config = defaultConfig();
+    QFile file(configPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return config;
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+        return config;
+
+    const QJsonObject obj = doc.object();
+    config.transcriptionBackend = sanitizeBackend(
+        obj.value(QStringLiteral("transcriptionBackend")).toString(config.transcriptionBackend),
+        {QStringLiteral("agy"), QStringLiteral("superwhisper"), QStringLiteral("custom")},
+        QStringLiteral("agy"));
+    config.postProcessBackend = sanitizeBackend(
+        obj.value(QStringLiteral("postProcessBackend")).toString(config.postProcessBackend),
+        {QStringLiteral("none"), QStringLiteral("agy"), QStringLiteral("codex")},
+        QStringLiteral("none"));
+    if (obj.contains(QStringLiteral("agyModel")))
+        config.agyModel = obj.value(QStringLiteral("agyModel")).toString().trimmed();
+    if (obj.contains(QStringLiteral("codexModel")))
+        config.codexModel = obj.value(QStringLiteral("codexModel")).toString().trimmed();
+    if (obj.contains(QStringLiteral("customSttCommand")))
+        config.customSttCommand = obj.value(QStringLiteral("customSttCommand")).toString();
+    config.language = sanitizeBackend(
+        obj.value(QStringLiteral("language")).toString(config.language),
+        {QStringLiteral("auto"), QStringLiteral("en"), QStringLiteral("sv")},
+        QStringLiteral("auto"));
+    if (obj.contains(QStringLiteral("activeModeId")))
+        config.activeModeId = obj.value(QStringLiteral("activeModeId")).toString(config.activeModeId);
+    if (obj.contains(QStringLiteral("autoPaste")))
+        config.autoPaste = obj.value(QStringLiteral("autoPaste")).toBool(true);
+    if (obj.contains(QStringLiteral("notifyOnEvents")))
+        config.notifyOnEvents = obj.value(QStringLiteral("notifyOnEvents")).toBool(true);
+
+    if (obj.value(QStringLiteral("modes")).isArray()) {
+        QList<Mode> loadedModes;
+        for (const QJsonValue &val : obj.value(QStringLiteral("modes")).toArray()) {
+            const QJsonObject mObj = val.toObject();
+            const QString id = mObj.value(QStringLiteral("id")).toString().trimmed();
+            const QString name = mObj.value(QStringLiteral("name")).toString().trimmed();
+            const QString prompt = mObj.value(QStringLiteral("prompt")).toString();
+            if (!id.isEmpty() && !name.isEmpty())
+                loadedModes.append({id, name, prompt, mObj.value(QStringLiteral("builtin")).toBool(false)});
+        }
+        if (!loadedModes.isEmpty())
+            config.modes = loadedModes;
+    }
+
+    if (obj.value(QStringLiteral("vocabularyTerms")).isArray()) {
+        config.vocabularyTerms.clear();
+        for (const QJsonValue &val : obj.value(QStringLiteral("vocabularyTerms")).toArray()) {
+            const QString term = val.toString().trimmed();
+            if (!term.isEmpty() && !config.vocabularyTerms.contains(term))
+                config.vocabularyTerms.append(term);
+        }
+    }
+
+    if (obj.value(QStringLiteral("replacements")).isArray()) {
+        config.replacements.clear();
+        for (const QJsonValue &val : obj.value(QStringLiteral("replacements")).toArray()) {
+            const QJsonObject rObj = val.toObject();
+            const QString from = rObj.value(QStringLiteral("from")).toString();
+            const QString to = rObj.value(QStringLiteral("to")).toString();
+            if (!from.isEmpty())
+                config.replacements.append({from, to, rObj.value(QStringLiteral("caseSensitive")).toBool(false)});
+        }
+    }
+
+    bool activeFound = false;
+    for (const Mode &mode : config.modes) {
+        if (mode.id == config.activeModeId) {
+            activeFound = true;
+            break;
+        }
+    }
+    if (!activeFound && !config.modes.isEmpty())
+        config.activeModeId = config.modes.first().id;
+
+    return config;
+}
+
+bool Store::saveConfig(const AppConfig &config, QString *error) const {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("transcriptionBackend"), config.transcriptionBackend);
+    obj.insert(QStringLiteral("postProcessBackend"), config.postProcessBackend);
+    obj.insert(QStringLiteral("agyModel"), config.agyModel);
+    obj.insert(QStringLiteral("codexModel"), config.codexModel);
+    obj.insert(QStringLiteral("customSttCommand"), config.customSttCommand);
+    obj.insert(QStringLiteral("language"), config.language);
+    obj.insert(QStringLiteral("activeModeId"), config.activeModeId);
+    obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
+    obj.insert(QStringLiteral("notifyOnEvents"), config.notifyOnEvents);
+
+    QJsonArray modesArray;
+    for (const Mode &mode : config.modes) {
+        QJsonObject mObj;
+        mObj.insert(QStringLiteral("id"), mode.id);
+        mObj.insert(QStringLiteral("name"), mode.name);
+        mObj.insert(QStringLiteral("prompt"), mode.prompt);
+        mObj.insert(QStringLiteral("builtin"), mode.builtin);
+        modesArray.append(mObj);
+    }
+    obj.insert(QStringLiteral("modes"), modesArray);
+
+    QJsonArray termsArray;
+    for (const QString &term : config.vocabularyTerms)
+        termsArray.append(term);
+    obj.insert(QStringLiteral("vocabularyTerms"), termsArray);
+
+    QJsonArray replacementsArray;
+    for (const ReplacementRule &rule : config.replacements) {
+        QJsonObject rObj;
+        rObj.insert(QStringLiteral("from"), rule.from);
+        rObj.insert(QStringLiteral("to"), rule.to);
+        rObj.insert(QStringLiteral("caseSensitive"), rule.caseSensitive);
+        replacementsArray.append(rObj);
+    }
+    obj.insert(QStringLiteral("replacements"), replacementsArray);
+
+    return writeJsonAtomic(configPath(), QJsonDocument(obj).toJson(QJsonDocument::Indented), error);
+}
+
+QList<HistoryEntry> Store::loadHistory() const {
+    QList<HistoryEntry> entries;
+    QFile file(historyPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return entries;
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isArray())
+        return entries;
+
+    for (const QJsonValue &val : doc.array()) {
+        const QJsonObject obj = val.toObject();
+        HistoryEntry entry;
+        entry.id = obj.value(QStringLiteral("id")).toString();
+        entry.timestamp = obj.value(QStringLiteral("timestamp")).toString();
+        entry.durationMs = obj.value(QStringLiteral("durationMs")).toInt();
+        entry.modeId = obj.value(QStringLiteral("modeId")).toString();
+        entry.modeName = obj.value(QStringLiteral("modeName")).toString();
+        entry.language = obj.value(QStringLiteral("language")).toString();
+        entry.transcriptionBackend = obj.value(QStringLiteral("transcriptionBackend")).toString();
+        entry.postProcessBackend = obj.value(QStringLiteral("postProcessBackend")).toString();
+        entry.rawText = obj.value(QStringLiteral("rawText")).toString();
+        entry.finalText = obj.value(QStringLiteral("finalText")).toString();
+        entry.error = obj.value(QStringLiteral("error")).toString();
+        entries.append(entry);
+    }
+    return entries;
+}
+
+bool Store::saveHistory(const QList<HistoryEntry> &entries, QString *error) const {
+    QJsonArray arr;
+    const int limit = qMin<int>(entries.size(), kMaxHistoryEntries);
+    for (int i = 0; i < limit; ++i) {
+        const HistoryEntry &entry = entries[i];
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), entry.id);
+        obj.insert(QStringLiteral("timestamp"), entry.timestamp);
+        obj.insert(QStringLiteral("durationMs"), entry.durationMs);
+        obj.insert(QStringLiteral("modeId"), entry.modeId);
+        obj.insert(QStringLiteral("modeName"), entry.modeName);
+        obj.insert(QStringLiteral("language"), entry.language);
+        obj.insert(QStringLiteral("transcriptionBackend"), entry.transcriptionBackend);
+        obj.insert(QStringLiteral("postProcessBackend"), entry.postProcessBackend);
+        obj.insert(QStringLiteral("rawText"), entry.rawText);
+        obj.insert(QStringLiteral("finalText"), entry.finalText);
+        obj.insert(QStringLiteral("error"), entry.error);
+        arr.append(obj);
+    }
+    return writeJsonAtomic(historyPath(), QJsonDocument(arr).toJson(QJsonDocument::Indented), error);
+}
+
+bool Store::appendHistory(const HistoryEntry &entry, QString *error) const {
+    QList<HistoryEntry> entries = loadHistory();
+    entries.prepend(entry);
+    while (entries.size() > kMaxHistoryEntries)
+        entries.removeLast();
+    return saveHistory(entries, error);
+}
+
+QString Store::applyReplacements(const QString &text, const QList<ReplacementRule> &rules) {
+    QString result = text;
+    for (const ReplacementRule &rule : rules) {
+        if (rule.from.isEmpty())
+            continue;
+        // Match whole words when the source starts/ends with word characters so
+        // partial substrings aren't rewritten unexpectedly.
+        const bool startWord = rule.from.front().isLetterOrNumber() || rule.from.front() == QLatin1Char('_');
+        const bool endWord = rule.from.back().isLetterOrNumber() || rule.from.back() == QLatin1Char('_');
+        QString pattern = QRegularExpression::escape(rule.from);
+        if (startWord)
+            pattern.prepend(QStringLiteral("\\b"));
+        if (endWord)
+            pattern.append(QStringLiteral("\\b"));
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+        if (!rule.caseSensitive)
+            opts |= QRegularExpression::CaseInsensitiveOption;
+        QRegularExpression regex(pattern, opts);
+        result.replace(regex, rule.to);
+    }
+    return result;
+}
+
+bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString *error) {
+    const QFileInfo info(path);
+    if (!QDir().mkpath(info.absolutePath())) {
+        if (error)
+            *error = QStringLiteral("Failed to create directory: ") + info.absolutePath();
+        return false;
+    }
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    if (file.write(data) != data.size()) {
+        file.cancelWriting();
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    if (!file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    return true;
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vox
+Comment=Voice dictation powered by Antigravity CLI and Codex
+Comment[da]=Stemmediktering drevet af Antigravity CLI og Codex
+Comment[sv]=Röstdiktering driven av Antigravity CLI och Codex
+Exec=vox
+Icon=vox
+Terminal=false
+Categories=Utility;AudioVideo;
+StartupNotify=true

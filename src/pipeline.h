@@ -1,0 +1,132 @@
+#pragma once
+
+#include "store.h"
+
+#include <QEventLoopLocker>
+#include <QObject>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <memory>
+
+struct ToolPaths {
+    QString pwRecord = QStringLiteral("pw-record");
+    QString agy = QStringLiteral("agy");
+    QString codex = QStringLiteral("codex");
+    QString superwhisper = QStringLiteral("superwhisper");
+    QString wlCopy = QStringLiteral("wl-copy");
+    QString hyprctl = QStringLiteral("hyprctl");
+    QString notifySend = QStringLiteral("notify-send");
+    bool forceHyprlandPaste = false;
+};
+
+struct RecordingState {
+    qint64 pid = 0;
+    QString wavPath;
+    qint64 startedAtMs = 0;
+
+    bool valid() const { return pid > 0 && !wavPath.isEmpty(); }
+};
+
+struct PipelineResult {
+    bool ok = false;
+    QString rawText;
+    QString finalText;
+    QString error;
+    QString modeId;
+    QString modeName;
+    QString language;
+    QString transcriptionBackend;
+    QString postProcessBackend;
+    int durationMs = 0;
+};
+
+// Async dictation recording and two-stage agy/codex processing pipeline.
+class Pipeline : public QObject {
+    Q_OBJECT
+
+public:
+    explicit Pipeline(const ToolPaths &tools = {}, QObject *parent = nullptr);
+    ~Pipeline() override;
+
+    void setTools(const ToolPaths &tools) { m_tools = tools; }
+    ToolPaths tools() const { return m_tools; }
+    void setHoldEventLoop(bool hold) { m_holdEventLoop = hold; }
+
+    bool isRecording() const;
+    bool isBusy() const;
+
+    void startRecording(const QString &wavPath);
+    void stopRecording();
+    void cancel();
+
+    void runAudioPipeline(const QString &wavPath, const AppConfig &config, const QString &modeOverride = {},
+                          const QString &langOverride = {}, bool doPaste = true, int durationMs = 0);
+    void runTextPipeline(const QString &rawText, const AppConfig &config, const QString &modeOverride = {},
+                         const QString &backendOverride = {}, const QString &langOverride = {},
+                         bool doPaste = false);
+
+    void deliverText(const QString &text, bool autoPaste, std::function<void()> onDone = {});
+    void sendNotification(const QString &title, const QString &body, bool transient = true) const;
+
+    // Detached CLI recording helpers.
+    static RecordingState readRecordingState(const QString &statePath);
+    static bool writeRecordingState(const QString &statePath, const RecordingState &state, QString *error = nullptr);
+    static void clearRecordingState(const QString &statePath);
+    static bool isProcessAlive(qint64 pid);
+    static bool startDetachedRecording(const QString &statePath, const QString &wavPath,
+                                       const QString &pwRecordBin = QStringLiteral("pw-record"),
+                                       QString *error = nullptr);
+    static bool stopDetachedRecorder(qint64 pid, QString *error = nullptr);
+
+    // Pure prompt and text helpers.
+    static QString buildLanguageDirective(const QString &language);
+    static QString buildVocabularySection(const QStringList &terms, const QList<ReplacementRule> &replacements);
+    static QString buildAgyAudioPrompt(const QString &wavPath, const Mode &mode, const QString &language,
+                                       const QStringList &terms, const QList<ReplacementRule> &replacements,
+                                       bool verbatimOnly);
+    static QString buildPostProcessPrompt(const QString &rawText, const Mode &mode, const QString &language,
+                                          const QStringList &terms, const QList<ReplacementRule> &replacements);
+    static QString cleanModelOutput(const QString &raw);
+    static QString shellQuote(const QString &arg);
+
+signals:
+    void recordingStarted();
+    void recordingStopped(const QString &wavPath, int durationMs);
+    void recordingFailed(const QString &error);
+    void stageChanged(const QString &stage);
+    void finished(const PipelineResult &result);
+
+private:
+    struct Job {
+        AppConfig config;
+        Mode mode;
+        QString language;
+        QString wavPath;
+        QString rawText;
+        QString finalText;
+        QString transcriptionBackend;
+        QString postProcessBackend;
+        int durationMs = 0;
+        bool doPaste = false;
+        bool textOnly = false;
+        std::unique_ptr<QTemporaryDir> tempDir;
+        QString codexOutFile;
+    };
+
+    void startStage1();
+    void startStage2();
+    void finishWithText(const QString &text);
+    void failJob(const QString &error);
+    void cleanupActiveProcess();
+    void releaseJob();
+
+    ToolPaths m_tools;
+    bool m_holdEventLoop = false;
+    bool m_stoppingRecording = false;
+    QString m_recordingWavPath;
+    qint64 m_recordingStartedMs = 0;
+    QProcess *m_recordProcess = nullptr;
+    QProcess *m_activeProcess = nullptr;
+    std::unique_ptr<Job> m_job;
+    std::unique_ptr<QEventLoopLocker> m_locker;
+};

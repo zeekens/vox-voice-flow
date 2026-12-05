@@ -1,0 +1,564 @@
+#include "backend.h"
+
+#include <QClipboard>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QLocalSocket>
+#include <QSet>
+#include <QUuid>
+#include <QVariantMap>
+
+Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
+    : QObject(parent),
+      m_store(store),
+      m_pipeline(tools, this) {
+    m_config = m_store.loadConfig();
+    m_history = m_store.loadHistory();
+    m_selectedHistoryIndex = m_history.isEmpty() ? -1 : 0;
+
+    m_elapsedTimer.setInterval(1000);
+    connect(&m_elapsedTimer, &QTimer::timeout, this, [this]() {
+        ++m_elapsedSeconds;
+        emit elapsedSecondsChanged();
+    });
+
+    m_watchDebounce.setSingleShot(true);
+    m_watchDebounce.setInterval(100);
+    connect(&m_watchDebounce, &QTimer::timeout, this, &Backend::reloadFromDisk);
+
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this]() {
+        if (QDateTime::currentMSecsSinceEpoch() - m_lastOwnWriteMs < 250) {
+            armWatchers();
+            return;
+        }
+        m_watchDebounce.start();
+    });
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this]() {
+        if (QDateTime::currentMSecsSinceEpoch() - m_lastOwnWriteMs < 250) {
+            armWatchers();
+            return;
+        }
+        m_watchDebounce.start();
+    });
+
+    connect(&m_pipeline, &Pipeline::recordingStarted, this, [this]() {
+        m_elapsedSeconds = 0;
+        emit elapsedSecondsChanged();
+        m_elapsedTimer.start();
+        setStatus(true, false, QStringLiteral("recording"), activeModeName());
+        if (m_config.notifyOnEvents)
+            m_pipeline.sendNotification(QStringLiteral("Vox"),
+                                        QStringLiteral("Listening (%1)...").arg(activeModeName()), true);
+    });
+
+    connect(&m_pipeline, &Pipeline::recordingFailed, this, [this](const QString &error) {
+        m_elapsedTimer.stop();
+        if (!m_activeWavPath.isEmpty())
+            QFile::remove(m_activeWavPath);
+        m_activeWavPath.clear();
+        setStatus(false, false, QStringLiteral("error"), {}, error);
+        if (m_config.notifyOnEvents)
+            m_pipeline.sendNotification(QStringLiteral("Vox"), error, false);
+    });
+
+    connect(&m_pipeline, &Pipeline::recordingStopped, this, [this](const QString &wavPath, int durationMs) {
+        m_elapsedTimer.stop();
+        setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
+        if (m_config.notifyOnEvents)
+            m_pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), true);
+        m_lastRunWasPaste = m_config.autoPaste;
+        m_pipeline.runAudioPipeline(wavPath, m_config, {}, {}, m_config.autoPaste, durationMs);
+    });
+
+    connect(&m_pipeline, &Pipeline::stageChanged, this, [this](const QString &stage) {
+        const QString detail = stage == QLatin1String("processing") ? m_config.postProcessBackend
+                                                                    : m_config.transcriptionBackend;
+        setStatus(false, true, stage, detail);
+    });
+
+    connect(&m_pipeline, &Pipeline::finished, this, &Backend::handlePipelineFinished);
+
+    armWatchers();
+}
+
+Backend::~Backend() {
+    if (m_ipcServer.isListening()) {
+        m_ipcServer.close();
+        QFile::remove(m_store.socketPath());
+    }
+}
+
+bool Backend::startIpcServer() {
+    const QString sockPath = m_store.socketPath();
+    QDir().mkpath(QFileInfo(sockPath).absolutePath());
+
+    QLocalSocket probe;
+    probe.connectToServer(sockPath);
+    if (probe.waitForConnected(150)) {
+        probe.disconnectFromServer();
+        return false;
+    }
+    QLocalServer::removeServer(sockPath);
+
+    if (!m_ipcServer.listen(sockPath))
+        return false;
+
+    connect(&m_ipcServer, &QLocalServer::newConnection, this, [this]() {
+        while (QLocalSocket *client = m_ipcServer.nextPendingConnection()) {
+            connect(client, &QLocalSocket::readyRead, this, [this, client]() {
+                const QString cmd = QString::fromUtf8(client->readAll()).trimmed();
+                handleIpcCommand(cmd);
+                client->write("ok\n");
+                client->flush();
+                client->disconnectFromServer();
+            });
+            connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+        }
+    });
+    return true;
+}
+
+QString Backend::activeModeName() const {
+    return Store::findMode(m_config, m_config.activeModeId).name;
+}
+
+QVariantList Backend::modes() const {
+    QVariantList list;
+    for (const Mode &mode : m_config.modes) {
+        QVariantMap map;
+        map.insert(QStringLiteral("id"), mode.id);
+        map.insert(QStringLiteral("name"), mode.name);
+        map.insert(QStringLiteral("prompt"), mode.prompt);
+        map.insert(QStringLiteral("builtin"), mode.builtin);
+        map.insert(QStringLiteral("active"), mode.id == m_config.activeModeId);
+        list.append(map);
+    }
+    return list;
+}
+
+QVariantList Backend::history() const {
+    QVariantList list;
+    for (const HistoryEntry &entry : m_history) {
+        QVariantMap map;
+        map.insert(QStringLiteral("id"), entry.id);
+        map.insert(QStringLiteral("timestamp"), entry.timestamp);
+        map.insert(QStringLiteral("durationMs"), entry.durationMs);
+        map.insert(QStringLiteral("modeId"), entry.modeId);
+        map.insert(QStringLiteral("modeName"), entry.modeName);
+        map.insert(QStringLiteral("language"), entry.language);
+        map.insert(QStringLiteral("transcriptionBackend"), entry.transcriptionBackend);
+        map.insert(QStringLiteral("postProcessBackend"), entry.postProcessBackend);
+        map.insert(QStringLiteral("rawText"), entry.rawText);
+        map.insert(QStringLiteral("finalText"), entry.finalText);
+        map.insert(QStringLiteral("error"), entry.error);
+        list.append(map);
+    }
+    return list;
+}
+
+QVariantList Backend::replacements() const {
+    QVariantList list;
+    for (const ReplacementRule &rule : m_config.replacements) {
+        QVariantMap map;
+        map.insert(QStringLiteral("from"), rule.from);
+        map.insert(QStringLiteral("to"), rule.to);
+        map.insert(QStringLiteral("caseSensitive"), rule.caseSensitive);
+        list.append(map);
+    }
+    return list;
+}
+
+void Backend::toggleRecording() {
+    if (m_recording) {
+        setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
+        m_pipeline.stopRecording();
+        return;
+    }
+    if (m_busy)
+        return;
+
+    m_activeWavPath = m_store.runtimeDir() + QStringLiteral("/vox-gui-")
+                      + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
+    m_pipeline.startRecording(m_activeWavPath);
+}
+
+void Backend::cancelOperation() {
+    m_elapsedTimer.stop();
+    m_pipeline.cancel();
+    if (!m_activeWavPath.isEmpty()) {
+        QFile::remove(m_activeWavPath);
+        m_activeWavPath.clear();
+    }
+    setStatus(false, false, QStringLiteral("idle"));
+}
+
+void Backend::clearError() {
+    if (m_errorMessage.isEmpty() && m_statusPhase != QLatin1String("error"))
+        return;
+    setStatus(m_recording, m_busy, m_recording ? QStringLiteral("recording") : QStringLiteral("idle"));
+}
+
+void Backend::selectMode(const QString &id) {
+    for (const Mode &mode : m_config.modes) {
+        if (mode.id == id) {
+            if (m_config.activeModeId != id) {
+                m_config.activeModeId = id;
+                persistConfig();
+                emit configChanged();
+            }
+            return;
+        }
+    }
+}
+
+QString Backend::saveMode(const QString &id, const QString &name, const QString &prompt) {
+    const QString cleanName = name.trimmed();
+    if (cleanName.isEmpty())
+        return {};
+
+    QString targetId = id.trimmed();
+    if (!targetId.isEmpty()) {
+        for (Mode &mode : m_config.modes) {
+            if (mode.id == targetId) {
+                mode.name = cleanName;
+                mode.prompt = prompt.trimmed();
+                persistConfig();
+                emit configChanged();
+                return targetId;
+            }
+        }
+    }
+
+    targetId = Store::slugifyModeId(cleanName);
+    QSet<QString> existing;
+    for (const Mode &mode : m_config.modes)
+        existing.insert(mode.id);
+    if (existing.contains(targetId)) {
+        int suffix = 2;
+        while (existing.contains(QStringLiteral("%1-%2").arg(targetId).arg(suffix)))
+            ++suffix;
+        targetId = QStringLiteral("%1-%2").arg(targetId).arg(suffix);
+    }
+
+    m_config.modes.append({targetId, cleanName, prompt.trimmed(), false});
+    m_config.activeModeId = targetId;
+    persistConfig();
+    emit configChanged();
+    return targetId;
+}
+
+void Backend::deleteMode(const QString &id) {
+    if (m_config.modes.size() <= 1)
+        return;
+    for (int i = 0; i < m_config.modes.size(); ++i) {
+        if (m_config.modes[i].id == id && !m_config.modes[i].builtin) {
+            m_config.modes.removeAt(i);
+            if (m_config.activeModeId == id)
+                m_config.activeModeId = m_config.modes.first().id;
+            persistConfig();
+            emit configChanged();
+            return;
+        }
+    }
+}
+
+void Backend::resetDefaultModes() {
+    QList<Mode> merged = Store::defaultModes();
+    QSet<QString> builtinIds;
+    for (const Mode &m : merged)
+        builtinIds.insert(m.id);
+    for (const Mode &existing : m_config.modes) {
+        if (!builtinIds.contains(existing.id) && !existing.builtin)
+            merged.append(existing);
+    }
+    m_config.modes = merged;
+    m_config.activeModeId = Store::findMode(m_config, m_config.activeModeId).id;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setLanguage(const QString &language) {
+    if (language != QLatin1String("auto") && language != QLatin1String("en") && language != QLatin1String("sv"))
+        return;
+    if (m_config.language == language)
+        return;
+    m_config.language = language;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setTranscriptionBackend(const QString &backend) {
+    if (backend != QLatin1String("agy") && backend != QLatin1String("superwhisper")
+        && backend != QLatin1String("custom"))
+        return;
+    if (m_config.transcriptionBackend == backend)
+        return;
+    m_config.transcriptionBackend = backend;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setPostProcessBackend(const QString &backend) {
+    if (backend != QLatin1String("none") && backend != QLatin1String("agy") && backend != QLatin1String("codex"))
+        return;
+    if (m_config.postProcessBackend == backend)
+        return;
+    m_config.postProcessBackend = backend;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setAgyModel(const QString &model) {
+    const QString cleaned = model.trimmed();
+    if (m_config.agyModel == cleaned)
+        return;
+    m_config.agyModel = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setCodexModel(const QString &model) {
+    const QString cleaned = model.trimmed();
+    if (m_config.codexModel == cleaned)
+        return;
+    m_config.codexModel = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setCustomSttCommand(const QString &command) {
+    if (m_config.customSttCommand == command)
+        return;
+    m_config.customSttCommand = command;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setAutoPaste(bool enabled) {
+    if (m_config.autoPaste == enabled)
+        return;
+    m_config.autoPaste = enabled;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setNotifyOnEvents(bool enabled) {
+    if (m_config.notifyOnEvents == enabled)
+        return;
+    m_config.notifyOnEvents = enabled;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::addVocabularyTerm(const QString &term) {
+    const QString cleaned = term.trimmed();
+    if (cleaned.isEmpty() || m_config.vocabularyTerms.contains(cleaned))
+        return;
+    m_config.vocabularyTerms.append(cleaned);
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::removeVocabularyTerm(const QString &term) {
+    if (m_config.vocabularyTerms.removeAll(term) > 0) {
+        persistConfig();
+        emit configChanged();
+    }
+}
+
+void Backend::addReplacement(const QString &from, const QString &to, bool caseSensitive) {
+    const QString cleanFrom = from.trimmed();
+    const QString cleanTo = to.trimmed();
+    if (cleanFrom.isEmpty() || cleanTo.isEmpty())
+        return;
+    m_config.replacements.append({cleanFrom, cleanTo, caseSensitive});
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::removeReplacement(int index) {
+    if (index < 0 || index >= m_config.replacements.size())
+        return;
+    m_config.replacements.removeAt(index);
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setSelectedHistoryIndex(int index) {
+    const int clamped = m_history.isEmpty() ? -1 : qBound(0, index, static_cast<int>(m_history.size()) - 1);
+    if (m_selectedHistoryIndex == clamped)
+        return;
+    m_selectedHistoryIndex = clamped;
+    emit selectedHistoryIndexChanged();
+}
+
+void Backend::copyHistoryText(int index, bool useRaw) {
+    if (index < 0 || index >= m_history.size())
+        return;
+    const HistoryEntry &entry = m_history[index];
+    const QString text = useRaw && !entry.rawText.isEmpty() ? entry.rawText : entry.finalText;
+    if (text.isEmpty())
+        return;
+    if (auto *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(text);
+    m_pipeline.deliverText(text, false);
+}
+
+void Backend::rerunHistory(int index, const QString &modeId, const QString &backendOverride) {
+    if (m_busy || m_recording || index < 0 || index >= m_history.size())
+        return;
+    const HistoryEntry &entry = m_history[index];
+    const QString source = !entry.rawText.isEmpty() ? entry.rawText : entry.finalText;
+    if (source.isEmpty())
+        return;
+
+    const QString targetBackend = backendOverride.isEmpty()
+                                      ? (m_config.postProcessBackend == QLatin1String("none")
+                                             ? QStringLiteral("agy")
+                                             : m_config.postProcessBackend)
+                                      : backendOverride;
+    setStatus(false, true, QStringLiteral("processing"), targetBackend);
+    m_lastRunWasPaste = false;
+    m_pipeline.runTextPipeline(source, m_config, modeId, targetBackend, m_config.language, false);
+}
+
+void Backend::deleteHistory(int index) {
+    if (index < 0 || index >= m_history.size())
+        return;
+    m_history.removeAt(index);
+    persistHistory();
+    emit historyChanged();
+    if (m_history.isEmpty())
+        setSelectedHistoryIndex(-1);
+    else if (m_selectedHistoryIndex >= m_history.size())
+        setSelectedHistoryIndex(static_cast<int>(m_history.size()) - 1);
+}
+
+void Backend::clearHistory() {
+    if (m_history.isEmpty())
+        return;
+    m_history.clear();
+    persistHistory();
+    emit historyChanged();
+    setSelectedHistoryIndex(-1);
+}
+
+void Backend::processTestText(const QString &text, const QString &modeId, const QString &backendOverride) {
+    if (m_busy || m_recording || text.trimmed().isEmpty())
+        return;
+    const QString targetBackend = backendOverride.isEmpty()
+                                      ? (m_config.postProcessBackend == QLatin1String("none")
+                                             ? QStringLiteral("agy")
+                                             : m_config.postProcessBackend)
+                                      : backendOverride;
+    setStatus(false, true, QStringLiteral("processing"), targetBackend);
+    m_lastRunWasPaste = false;
+    m_pipeline.runTextPipeline(text, m_config, modeId, targetBackend, m_config.language, false);
+}
+
+void Backend::persistConfig() {
+    m_lastOwnWriteMs = QDateTime::currentMSecsSinceEpoch();
+    m_store.saveConfig(m_config);
+    armWatchers();
+}
+
+void Backend::persistHistory() {
+    m_lastOwnWriteMs = QDateTime::currentMSecsSinceEpoch();
+    m_store.saveHistory(m_history);
+    armWatchers();
+}
+
+void Backend::armWatchers() {
+    const QStringList dirs = {m_store.configDir(), m_store.dataDir()};
+    for (const QString &dir : dirs) {
+        if (QDir(dir).exists() && !m_watcher.directories().contains(dir))
+            m_watcher.addPath(dir);
+    }
+    const QStringList files = {m_store.configPath(), m_store.historyPath()};
+    for (const QString &file : files) {
+        if (QFileInfo::exists(file) && !m_watcher.files().contains(file))
+            m_watcher.addPath(file);
+    }
+}
+
+void Backend::reloadFromDisk() {
+    armWatchers();
+    m_config = m_store.loadConfig();
+    emit configChanged();
+
+    m_history = m_store.loadHistory();
+    emit historyChanged();
+    if (m_history.isEmpty())
+        setSelectedHistoryIndex(-1);
+    else if (m_selectedHistoryIndex < 0 || m_selectedHistoryIndex >= m_history.size())
+        setSelectedHistoryIndex(0);
+}
+
+void Backend::setStatus(bool recording, bool busy, const QString &phase, const QString &detail,
+                        const QString &error) {
+    m_recording = recording;
+    m_busy = busy;
+    m_statusPhase = phase;
+    m_statusDetail = detail;
+    m_errorMessage = error;
+    emit statusChanged();
+}
+
+void Backend::handlePipelineFinished(const PipelineResult &result) {
+    if (!m_activeWavPath.isEmpty()) {
+        QFile::remove(m_activeWavPath);
+        m_activeWavPath.clear();
+    }
+
+    if (result.ok) {
+        HistoryEntry entry;
+        entry.id = QUuid::createUuid().toString(QUuid::Id128).left(12);
+        entry.timestamp = QDateTime::currentDateTime().toString(Qt::ISODate);
+        entry.durationMs = result.durationMs;
+        entry.modeId = result.modeId;
+        entry.modeName = result.modeName;
+        entry.language = result.language;
+        entry.transcriptionBackend = result.transcriptionBackend;
+        entry.postProcessBackend = result.postProcessBackend;
+        entry.rawText = result.rawText;
+        entry.finalText = result.finalText;
+
+        m_history.prepend(entry);
+        while (m_history.size() > 500)
+            m_history.removeLast();
+        persistHistory();
+        emit historyChanged();
+        setSelectedHistoryIndex(0);
+        setStatus(false, false, QStringLiteral("idle"));
+
+        if (m_lastRunWasPaste && m_config.notifyOnEvents) {
+            QString preview = result.finalText.simplified();
+            if (preview.size() > 90)
+                preview = preview.left(87) + QStringLiteral("...");
+            m_pipeline.sendNotification(QStringLiteral("Vox"), preview, true);
+        }
+    } else {
+        setStatus(false, false, QStringLiteral("error"), {}, result.error);
+        if (m_config.notifyOnEvents)
+            m_pipeline.sendNotification(QStringLiteral("Vox"), result.error, false);
+    }
+    m_lastRunWasPaste = false;
+}
+
+void Backend::handleIpcCommand(const QString &command) {
+    if (command == QLatin1String("toggle")) {
+        toggleRecording();
+    } else if (command == QLatin1String("start")) {
+        if (!m_recording && !m_busy)
+            toggleRecording();
+    } else if (command == QLatin1String("stop")) {
+        if (m_recording)
+            toggleRecording();
+    } else if (command == QLatin1String("cancel")) {
+        cancelOperation();
+    } else if (command == QLatin1String("open")) {
+        emit raiseRequested();
+    }
+}

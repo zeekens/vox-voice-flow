@@ -1,0 +1,148 @@
+#pragma once
+
+#include "pipeline.h"
+#include "store.h"
+
+#include <QFileSystemWatcher>
+#include <QLocalServer>
+#include <QObject>
+#include <QTimer>
+#include <QVariantList>
+
+// Bridges Vox's persistent configuration, history, IPC, and async dictation
+// pipeline to the Qt Quick UI.
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool recording READ recording NOTIFY statusChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
+    Q_PROPERTY(QString statusPhase READ statusPhase NOTIFY statusChanged)
+    Q_PROPERTY(QString statusDetail READ statusDetail NOTIFY statusChanged)
+    Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY statusChanged)
+    Q_PROPERTY(int elapsedSeconds READ elapsedSeconds NOTIFY elapsedSecondsChanged)
+
+    Q_PROPERTY(QString activeModeId READ activeModeId NOTIFY configChanged)
+    Q_PROPERTY(QString activeModeName READ activeModeName NOTIFY configChanged)
+    Q_PROPERTY(QString language READ language NOTIFY configChanged)
+    Q_PROPERTY(QString transcriptionBackend READ transcriptionBackend NOTIFY configChanged)
+    Q_PROPERTY(QString postProcessBackend READ postProcessBackend NOTIFY configChanged)
+    Q_PROPERTY(QString agyModel READ agyModel NOTIFY configChanged)
+    Q_PROPERTY(QString codexModel READ codexModel NOTIFY configChanged)
+    Q_PROPERTY(QString customSttCommand READ customSttCommand NOTIFY configChanged)
+    Q_PROPERTY(bool autoPaste READ autoPaste NOTIFY configChanged)
+    Q_PROPERTY(bool notifyOnEvents READ notifyOnEvents NOTIFY configChanged)
+
+    Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
+    Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
+    Q_PROPERTY(QStringList vocabularyTerms READ vocabularyTerms NOTIFY configChanged)
+    Q_PROPERTY(QVariantList replacements READ replacements NOTIFY configChanged)
+
+    Q_PROPERTY(int selectedHistoryIndex READ selectedHistoryIndex WRITE setSelectedHistoryIndex NOTIFY selectedHistoryIndexChanged)
+    Q_PROPERTY(QString shortcutHint READ shortcutHint CONSTANT)
+    Q_PROPERTY(int historyCount READ historyCount NOTIFY historyChanged)
+    Q_PROPERTY(int modeCount READ modeCount NOTIFY configChanged)
+
+public:
+    explicit Backend(const Store &store = Store(), const ToolPaths &tools = {}, QObject *parent = nullptr);
+    ~Backend() override;
+
+    bool startIpcServer();
+    void setHoldEventLoop(bool hold) { m_pipeline.setHoldEventLoop(hold); }
+
+    bool recording() const { return m_recording; }
+    bool busy() const { return m_busy; }
+    QString statusPhase() const { return m_statusPhase; }
+    QString statusDetail() const { return m_statusDetail; }
+    QString errorMessage() const { return m_errorMessage; }
+    int elapsedSeconds() const { return m_elapsedSeconds; }
+
+    QString activeModeId() const { return m_config.activeModeId; }
+    QString activeModeName() const;
+    QString language() const { return m_config.language; }
+    QString transcriptionBackend() const { return m_config.transcriptionBackend; }
+    QString postProcessBackend() const { return m_config.postProcessBackend; }
+    QString agyModel() const { return m_config.agyModel; }
+    QString codexModel() const { return m_config.codexModel; }
+    QString customSttCommand() const { return m_config.customSttCommand; }
+    bool autoPaste() const { return m_config.autoPaste; }
+    bool notifyOnEvents() const { return m_config.notifyOnEvents; }
+
+    QVariantList modes() const;
+    QVariantList history() const;
+    QStringList vocabularyTerms() const { return m_config.vocabularyTerms; }
+    QVariantList replacements() const;
+
+    int selectedHistoryIndex() const { return m_selectedHistoryIndex; }
+    QString shortcutHint() const { return QStringLiteral("Super+Shift+V"); }
+    int historyCount() const { return static_cast<int>(m_history.size()); }
+    int modeCount() const { return static_cast<int>(m_config.modes.size()); }
+
+    Q_INVOKABLE void toggleRecording();
+    Q_INVOKABLE void cancelOperation();
+    Q_INVOKABLE void clearError();
+
+    Q_INVOKABLE void selectMode(const QString &id);
+    Q_INVOKABLE QString saveMode(const QString &id, const QString &name, const QString &prompt);
+    Q_INVOKABLE void deleteMode(const QString &id);
+    Q_INVOKABLE void resetDefaultModes();
+
+    Q_INVOKABLE void setLanguage(const QString &language);
+    Q_INVOKABLE void setTranscriptionBackend(const QString &backend);
+    Q_INVOKABLE void setPostProcessBackend(const QString &backend);
+    Q_INVOKABLE void setAgyModel(const QString &model);
+    Q_INVOKABLE void setCodexModel(const QString &model);
+    Q_INVOKABLE void setCustomSttCommand(const QString &command);
+    Q_INVOKABLE void setAutoPaste(bool enabled);
+    Q_INVOKABLE void setNotifyOnEvents(bool enabled);
+
+    Q_INVOKABLE void addVocabularyTerm(const QString &term);
+    Q_INVOKABLE void removeVocabularyTerm(const QString &term);
+    Q_INVOKABLE void addReplacement(const QString &from, const QString &to, bool caseSensitive);
+    Q_INVOKABLE void removeReplacement(int index);
+
+    Q_INVOKABLE void setSelectedHistoryIndex(int index);
+    Q_INVOKABLE void copyHistoryText(int index, bool useRaw = false);
+    Q_INVOKABLE void rerunHistory(int index, const QString &modeId = {}, const QString &backendOverride = {});
+    Q_INVOKABLE void deleteHistory(int index);
+    Q_INVOKABLE void clearHistory();
+    Q_INVOKABLE void processTestText(const QString &text, const QString &modeId = {},
+                                     const QString &backendOverride = {});
+
+signals:
+    void statusChanged();
+    void elapsedSecondsChanged();
+    void configChanged();
+    void historyChanged();
+    void selectedHistoryIndexChanged();
+    void raiseRequested();
+
+private:
+    void persistConfig();
+    void persistHistory();
+    void armWatchers();
+    void reloadFromDisk();
+    void setStatus(bool recording, bool busy, const QString &phase, const QString &detail = {},
+                   const QString &error = {});
+    void handlePipelineFinished(const PipelineResult &result);
+    void handleIpcCommand(const QString &command);
+
+    Store m_store;
+    Pipeline m_pipeline;
+    AppConfig m_config;
+    QList<HistoryEntry> m_history;
+
+    bool m_recording = false;
+    bool m_busy = false;
+    QString m_statusPhase = QStringLiteral("idle");
+    QString m_statusDetail;
+    QString m_errorMessage;
+    int m_elapsedSeconds = 0;
+    int m_selectedHistoryIndex = 0;
+    QString m_activeWavPath;
+    bool m_lastRunWasPaste = false;
+
+    QTimer m_elapsedTimer;
+    QTimer m_watchDebounce;
+    QFileSystemWatcher m_watcher;
+    QLocalServer m_ipcServer;
+    qint64 m_lastOwnWriteMs = 0;
+};
