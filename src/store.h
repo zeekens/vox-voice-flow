@@ -17,6 +17,30 @@ struct ReplacementRule {
     bool caseSensitive = false;
 };
 
+struct TokenUsage {
+    QString backend;
+    QString model;
+    qint64 inputTokens = 0;
+    qint64 audioInputTokens = 0;
+    qint64 textInputTokens = 0;
+    qint64 outputTokens = 0;
+    qint64 totalTokens = 0;
+    double audioSeconds = 0.0;
+};
+
+struct ModelUsageStats {
+    QString backend;
+    QString model;
+    qint64 requests = 0;
+    qint64 inputTokens = 0;
+    qint64 audioInputTokens = 0;
+    qint64 textInputTokens = 0;
+    qint64 outputTokens = 0;
+    qint64 totalTokens = 0;
+    double audioSeconds = 0.0;
+    QString lastUsed;
+};
+
 struct HistoryEntry {
     QString id;
     QString timestamp;
@@ -29,6 +53,7 @@ struct HistoryEntry {
     QString rawText;
     QString finalText;
     QString error;
+    QList<TokenUsage> usages;
 };
 
 struct AppConfig {
@@ -60,6 +85,7 @@ public:
     QString runtimeDir() const { return m_runtimeDir; }
     QString configPath() const { return m_configDir + QStringLiteral("/config.json"); }
     QString historyPath() const { return m_dataDir + QStringLiteral("/history.json"); }
+    QString usagePath() const { return m_dataDir + QStringLiteral("/usage.json"); }
     QString socketPath() const { return m_runtimeDir + QStringLiteral("/vox.sock"); }
     QString workerSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-agy.sock"); }
     QString glowSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-glow.sock"); }
@@ -71,6 +97,11 @@ public:
     QList<HistoryEntry> loadHistory() const;
     bool saveHistory(const QList<HistoryEntry> &entries, QString *error = nullptr) const;
     bool appendHistory(const HistoryEntry &entry, QString *error = nullptr) const;
+
+    QList<ModelUsageStats> loadUsage() const;
+    bool saveUsage(const QList<ModelUsageStats> &stats, QString *error = nullptr) const;
+    bool recordUsage(const QList<TokenUsage> &events, QString *error = nullptr) const;
+    bool resetUsage(QString *error = nullptr) const;
 
     static QList<Mode> defaultModes();
     static AppConfig defaultConfig();

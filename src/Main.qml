@@ -97,6 +97,37 @@ ApplicationWindow {
         return mins + ":" + (secs < 10 ? "0" + secs : secs)
     }
 
+    function formatTokens(count) {
+        const n = Number(count || 0)
+        if (n >= 1000000)
+            return (n / 1000000).toFixed(1) + "M"
+        if (n >= 10000)
+            return Math.round(n / 1000) + "k"
+        if (n >= 1000)
+            return (n / 1000).toFixed(1) + "k"
+        return String(Math.round(n))
+    }
+
+    function formatAudioTime(seconds) {
+        const total = Math.round(Number(seconds || 0))
+        if (total < 60)
+            return total + "s"
+        const mins = Math.floor(total / 60)
+        const rem = total % 60
+        return mins + "m " + rem + "s"
+    }
+
+    function maxModelTokens() {
+        let best = 1
+        const list = backend.modelUsage || []
+        for (let i = 0; i < list.length; ++i) {
+            const t = Number(list[i].totalTokens || 0)
+            if (t > best)
+                best = t
+        }
+        return best
+    }
+
     function phaseLabel(phase) {
         if (phase === "recording")
             return qsTr("Recording %1").arg(formatDuration(backend.elapsedSeconds))
@@ -155,10 +186,12 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.section = 1 }
     Shortcut { sequence: "3"; enabled: !win.typing; onActivated: win.section = 2 }
     Shortcut { sequence: "4"; enabled: !win.typing; onActivated: win.section = 3 }
+    Shortcut { sequence: "5"; enabled: !win.typing; onActivated: win.section = 4 }
     Shortcut { sequence: "Ctrl+1"; onActivated: win.section = 0 }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.section = 1 }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.section = 2 }
     Shortcut { sequence: "Ctrl+4"; onActivated: win.section = 3 }
+    Shortcut { sequence: "Ctrl+5"; onActivated: win.section = 4 }
     Shortcut {
         sequence: "Up"
         enabled: !win.typing && win.section === 0
@@ -461,7 +494,8 @@ ApplicationWindow {
                                 { index: 0, label: qsTr("History"), badge: backend.historyCount > 0 ? String(backend.historyCount) : "" },
                                 { index: 1, label: qsTr("Modes"), badge: String(backend.modeCount) },
                                 { index: 2, label: qsTr("Vocabulary"), badge: "" },
-                                { index: 3, label: qsTr("Settings"), badge: "" }
+                                { index: 3, label: qsTr("Settings"), badge: "" },
+                                { index: 4, label: qsTr("Usage"), badge: backend.totalTokensUsed > 0 ? win.formatTokens(backend.totalTokensUsed) : "" }
                             ]
                             delegate: Rectangle {
                                 required property var modelData
@@ -595,6 +629,21 @@ ApplicationWindow {
                                 font.bold: true
                                 color: win.cyberBlue
                                 elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Tokens") + ": " + win.formatTokens(backend.totalTokensUsed)
+                                font.pixelSize: 11
+                                font.bold: backend.totalTokensUsed > 0
+                                color: win.cyberCyan
+                                elide: Text.ElideRight
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.section = 4
+                                }
                             }
 
                             Label {
@@ -927,6 +976,21 @@ ApplicationWindow {
                                               : ""
                                         font.pixelSize: 12
                                         color: theme.colors.muted || theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: win.selectedHistoryItem !== null && Number(win.selectedHistoryItem.totalTokens || 0) > 0
+                                        text: win.selectedHistoryItem
+                                              ? qsTr("Tokens: %1 total (%2 in / %3 out)")
+                                                    .arg(win.formatTokens(win.selectedHistoryItem.totalTokens))
+                                                    .arg(win.formatTokens(win.selectedHistoryItem.inputTokens))
+                                                    .arg(win.formatTokens(win.selectedHistoryItem.outputTokens))
+                                              : ""
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: win.cyberCyan
                                         elide: Text.ElideRight
                                     }
 
@@ -1817,6 +1881,291 @@ ApplicationWindow {
                         }
                     }
                 }
+
+                // Page 4: Token Usage
+                Item {
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 24
+                        spacing: 14
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Token Usage")
+                                font.pixelSize: 22
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: qsTr("%Ln requests", "", backend.totalRequests)
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            Button {
+                                objectName: "resetUsageButton"
+                                text: qsTr("Reset")
+                                enabled: backend.modelUsage.length > 0
+                                Material.roundedScale: theme.radius
+                                focusPolicy: Qt.NoFocus
+                                onClicked: backend.resetUsage()
+                            }
+                        }
+
+                        // Glowing horizon hairline.
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 2
+                            opacity: 0.65
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                GradientStop { position: 0.45; color: win.cyberBlue }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
+                        }
+
+                        // KPI summary cards.
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Repeater {
+                                model: [
+                                    { label: qsTr("Total tokens"), val: win.formatTokens(backend.totalTokensUsed), accent: win.cyberCyan },
+                                    { label: qsTr("Input tokens"), val: win.formatTokens(backend.totalInputTokens), accent: win.cyberPurple },
+                                    { label: qsTr("Output tokens"), val: win.formatTokens(backend.totalOutputTokens), accent: win.cyberBlue }
+                                ]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 84
+                                    radius: win.cardRadius
+                                    color: win.cyberCardBg
+                                    border.width: 1
+                                    border.color: win.cyberBorder
+
+                                    Rectangle {
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        height: 2
+                                        color: modelData.accent
+                                    }
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 4
+
+                                        Label {
+                                            text: modelData.label
+                                            font.pixelSize: 11
+                                            color: theme.colors.muted || theme.foreground
+                                        }
+
+                                        Label {
+                                            text: modelData.val
+                                            font.pixelSize: 22
+                                            font.bold: true
+                                            color: modelData.accent
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Per-model usage breakdown card.
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: win.cardRadius
+                            color: win.cyberCardBg
+                            border.width: 1
+                            border.color: win.cyberBorder
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 18
+                                spacing: 12
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Per-model breakdown")
+                                    font.bold: true
+                                    color: win.cyberBlue
+                                }
+
+                                // Empty state.
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    visible: backend.modelUsage.length === 0
+
+                                    ColumnLayout {
+                                        anchors.centerIn: parent
+                                        width: Math.min(parent.width - 32, 420)
+                                        spacing: 10
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: qsTr("No token usage recorded yet")
+                                            font.pixelSize: 16
+                                            font.bold: true
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            wrapMode: Text.Wrap
+                                            color: theme.colors.muted || theme.foreground
+                                            text: qsTr("Usage counts per model appear here automatically when dictations run through the OpenAI API, Codex, or agy.")
+                                        }
+                                    }
+                                }
+
+                                ScrollView {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    visible: backend.modelUsage.length > 0
+                                    clip: true
+
+                                    ColumnLayout {
+                                        width: parent.width
+                                        spacing: 10
+
+                                        Repeater {
+                                            model: backend.modelUsage
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                readonly property real share: Math.max(
+                                                    0.04,
+                                                    Math.min(1.0, Number(modelData.totalTokens || 0) / win.maxModelTokens()))
+
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: modelUsageCol.implicitHeight + 24
+                                                radius: Math.max(6, theme.radius)
+                                                color: win.cyberInnerBg
+                                                border.width: 1
+                                                border.color: win.cyberBorder
+
+                                                ColumnLayout {
+                                                    id: modelUsageCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 12
+                                                    spacing: 7
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+
+                                                        Label {
+                                                            text: modelData.model || ""
+                                                            font.bold: true
+                                                            font.pixelSize: 14
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        Rectangle {
+                                                            Layout.preferredHeight: 20
+                                                            Layout.preferredWidth: backendTag.implicitWidth + 12
+                                                            radius: 10
+                                                            color: win.cyberHoverBg
+                                                            border.width: 1
+                                                            border.color: win.cyberBorder
+
+                                                            Label {
+                                                                id: backendTag
+                                                                anchors.centerIn: parent
+                                                                text: modelData.backend || ""
+                                                                font.pixelSize: 10
+                                                                font.bold: true
+                                                                color: win.cyberBlue
+                                                            }
+                                                        }
+
+                                                        Item { Layout.fillWidth: true }
+
+                                                        Label {
+                                                            text: win.formatTokens(modelData.totalTokens)
+                                                            font.bold: true
+                                                            font.pixelSize: 15
+                                                            color: win.cyberCyan
+                                                        }
+                                                    }
+
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 5
+                                                        radius: 2.5
+                                                        color: win.cyberHoverBg
+
+                                                        Rectangle {
+                                                            width: Math.max(8, parent.width * share)
+                                                            height: parent.height
+                                                            radius: 2.5
+                                                            gradient: Gradient {
+                                                                orientation: Gradient.Horizontal
+                                                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                                                GradientStop { position: 1.0; color: win.cyberCyan }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 14
+
+                                                        Label {
+                                                            text: qsTr("In %1  •  Out %2")
+                                                                      .arg(win.formatTokens(modelData.inputTokens))
+                                                                      .arg(win.formatTokens(modelData.outputTokens))
+                                                            font.pixelSize: 11
+                                                            color: theme.colors.muted || theme.foreground
+                                                        }
+
+                                                        Label {
+                                                            visible: Number(modelData.audioInputTokens || 0) > 0
+                                                                     || Number(modelData.textInputTokens || 0) > 0
+                                                            text: qsTr("Audio %1  •  Text %2")
+                                                                      .arg(win.formatTokens(modelData.audioInputTokens))
+                                                                      .arg(win.formatTokens(modelData.textInputTokens))
+                                                            font.pixelSize: 11
+                                                            color: win.cyberPurple
+                                                        }
+
+                                                        Item { Layout.fillWidth: true }
+
+                                                        Label {
+                                                            visible: Number(modelData.audioSeconds || 0) > 0
+                                                            text: qsTr("%1 audio").arg(win.formatAudioTime(modelData.audioSeconds))
+                                                            font.pixelSize: 11
+                                                            color: theme.colors.muted || theme.foreground
+                                                        }
+
+                                                        Label {
+                                                            text: qsTr("%1 req").arg(String(modelData.requests || 0))
+                                                            font.pixelSize: 11
+                                                            font.bold: true
+                                                            color: win.cyberBlue
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1865,7 +2214,7 @@ ApplicationWindow {
                 model: [
                     { keys: "Space / Ctrl+R", action: qsTr("Start or stop dictation") },
                     { keys: "Escape", action: qsTr("Cancel active recording or job") },
-                    { keys: "1 - 4", action: qsTr("Switch between History, Modes, Vocabulary, Settings") },
+                    { keys: "1 - 5", action: qsTr("Switch between History, Modes, Vocabulary, Settings, Usage") },
                     { keys: "Up / Down", action: qsTr("Select history entry") },
                     { keys: "C", action: qsTr("Copy selected entry") },
                     { keys: "? / F1", action: qsTr("Show or hide the shortcuts") },

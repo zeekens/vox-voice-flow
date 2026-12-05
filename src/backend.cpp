@@ -27,6 +27,7 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
       m_pipeline(resolveBackendTools(m_store, tools), this) {
     m_config = m_store.loadConfig();
     m_history = m_store.loadHistory();
+    m_usage = m_store.loadUsage();
     m_selectedHistoryIndex = m_history.isEmpty() ? -1 : 0;
 
     m_elapsedTimer.setInterval(1000);
@@ -205,9 +206,86 @@ QVariantList Backend::history() const {
         map.insert(QStringLiteral("rawText"), entry.rawText);
         map.insert(QStringLiteral("finalText"), entry.finalText);
         map.insert(QStringLiteral("error"), entry.error);
+        qint64 totalTok = 0;
+        qint64 inTok = 0;
+        qint64 outTok = 0;
+        qint64 audioInTok = 0;
+        qint64 textInTok = 0;
+        QVariantList usageList;
+        for (const TokenUsage &u : entry.usages) {
+            const qint64 uTot = u.totalTokens > 0 ? u.totalTokens : (u.inputTokens + u.outputTokens);
+            totalTok += uTot;
+            inTok += u.inputTokens;
+            outTok += u.outputTokens;
+            audioInTok += u.audioInputTokens;
+            textInTok += u.textInputTokens;
+            QVariantMap uMap;
+            uMap.insert(QStringLiteral("backend"), u.backend);
+            uMap.insert(QStringLiteral("model"), u.model);
+            uMap.insert(QStringLiteral("inputTokens"), u.inputTokens);
+            uMap.insert(QStringLiteral("audioInputTokens"), u.audioInputTokens);
+            uMap.insert(QStringLiteral("textInputTokens"), u.textInputTokens);
+            uMap.insert(QStringLiteral("outputTokens"), u.outputTokens);
+            uMap.insert(QStringLiteral("totalTokens"), uTot);
+            uMap.insert(QStringLiteral("audioSeconds"), u.audioSeconds);
+            usageList.append(uMap);
+        }
+        map.insert(QStringLiteral("totalTokens"), totalTok);
+        map.insert(QStringLiteral("inputTokens"), inTok);
+        map.insert(QStringLiteral("outputTokens"), outTok);
+        map.insert(QStringLiteral("audioInputTokens"), audioInTok);
+        map.insert(QStringLiteral("textInputTokens"), textInTok);
+        map.insert(QStringLiteral("usages"), usageList);
         list.append(map);
     }
     return list;
+}
+
+QVariantList Backend::modelUsage() const {
+    QVariantList list;
+    for (const ModelUsageStats &s : m_usage) {
+        QVariantMap map;
+        map.insert(QStringLiteral("backend"), s.backend);
+        map.insert(QStringLiteral("model"), s.model);
+        map.insert(QStringLiteral("requests"), s.requests);
+        map.insert(QStringLiteral("inputTokens"), s.inputTokens);
+        map.insert(QStringLiteral("audioInputTokens"), s.audioInputTokens);
+        map.insert(QStringLiteral("textInputTokens"), s.textInputTokens);
+        map.insert(QStringLiteral("outputTokens"), s.outputTokens);
+        map.insert(QStringLiteral("totalTokens"), s.totalTokens);
+        map.insert(QStringLiteral("audioSeconds"), s.audioSeconds);
+        map.insert(QStringLiteral("lastUsed"), s.lastUsed);
+        list.append(map);
+    }
+    return list;
+}
+
+qint64 Backend::totalTokensUsed() const {
+    qint64 total = 0;
+    for (const ModelUsageStats &s : m_usage)
+        total += s.totalTokens;
+    return total;
+}
+
+qint64 Backend::totalInputTokens() const {
+    qint64 total = 0;
+    for (const ModelUsageStats &s : m_usage)
+        total += s.inputTokens;
+    return total;
+}
+
+qint64 Backend::totalOutputTokens() const {
+    qint64 total = 0;
+    for (const ModelUsageStats &s : m_usage)
+        total += s.outputTokens;
+    return total;
+}
+
+qint64 Backend::totalRequests() const {
+    qint64 total = 0;
+    for (const ModelUsageStats &s : m_usage)
+        total += s.requests;
+    return total;
 }
 
 QVariantList Backend::replacements() const {
@@ -539,6 +617,14 @@ void Backend::clearHistory() {
     setSelectedHistoryIndex(-1);
 }
 
+void Backend::resetUsage() {
+    m_lastOwnWriteMs = QDateTime::currentMSecsSinceEpoch();
+    m_store.resetUsage();
+    armWatchers();
+    m_usage.clear();
+    emit usageChanged();
+}
+
 void Backend::processTestText(const QString &text, const QString &modeId, const QString &backendOverride) {
     if (m_busy || m_recording || text.trimmed().isEmpty())
         return;
@@ -570,7 +656,7 @@ void Backend::armWatchers() {
         if (QDir(dir).exists() && !m_watcher.directories().contains(dir))
             m_watcher.addPath(dir);
     }
-    const QStringList files = {m_store.configPath(), m_store.historyPath()};
+    const QStringList files = {m_store.configPath(), m_store.historyPath(), m_store.usagePath()};
     for (const QString &file : files) {
         if (QFileInfo::exists(file) && !m_watcher.files().contains(file))
             m_watcher.addPath(file);
@@ -588,6 +674,9 @@ void Backend::reloadFromDisk() {
         setSelectedHistoryIndex(-1);
     else if (m_selectedHistoryIndex < 0 || m_selectedHistoryIndex >= m_history.size())
         setSelectedHistoryIndex(0);
+
+    m_usage = m_store.loadUsage();
+    emit usageChanged();
 }
 
 void Backend::setStatus(bool recording, bool busy, const QString &phase, const QString &detail,
@@ -621,12 +710,20 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         entry.postProcessBackend = result.postProcessBackend;
         entry.rawText = result.rawText;
         entry.finalText = result.finalText;
+        entry.usages = result.usages;
 
         m_history.prepend(entry);
         while (m_history.size() > 500)
             m_history.removeLast();
         persistHistory();
         emit historyChanged();
+        if (!result.usages.isEmpty()) {
+            m_lastOwnWriteMs = QDateTime::currentMSecsSinceEpoch();
+            m_store.recordUsage(result.usages);
+            armWatchers();
+            m_usage = m_store.loadUsage();
+            emit usageChanged();
+        }
         setSelectedHistoryIndex(0);
         setStatus(false, false, QStringLiteral("idle"));
 

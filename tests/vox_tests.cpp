@@ -548,7 +548,11 @@ private slots:
                         capturedRequest = *buf;
                         const QByteArray body = returnError
                                                     ? QByteArrayLiteral("{\"error\":{\"message\":\"Invalid API key\"}}")
-                                                    : QByteArrayLiteral("{\"text\":\"Hej super whisper\"}");
+                                                    : QByteArrayLiteral(
+                                                          "{\"text\":\"Hej super whisper\","
+                                                          "\"usage\":{\"type\":\"tokens\",\"input_tokens\":42,"
+                                                          "\"input_token_details\":{\"text_tokens\":10,\"audio_tokens\":32},"
+                                                          "\"output_tokens\":15,\"total_tokens\":57}}");
                         const QByteArray status = returnError ? QByteArrayLiteral("401 Unauthorized")
                                                               : QByteArrayLiteral("200 OK");
                         sock->write("HTTP/1.1 " + status
@@ -580,6 +584,14 @@ private slots:
         const PipelineResult okRes = finishedSpy.at(0).at(0).value<PipelineResult>();
         QVERIFY2(okRes.ok, qPrintable(okRes.error));
         QCOMPARE(okRes.finalText, QString("Hej Superwhisper"));
+        QCOMPARE(okRes.usages.size(), 1);
+        QCOMPARE(okRes.usages.first().backend, QString("openai"));
+        QCOMPARE(okRes.usages.first().model, QString("gpt-4o-mini-transcribe"));
+        QCOMPARE(okRes.usages.first().inputTokens, qint64(42));
+        QCOMPARE(okRes.usages.first().audioInputTokens, qint64(32));
+        QCOMPARE(okRes.usages.first().textInputTokens, qint64(10));
+        QCOMPARE(okRes.usages.first().outputTokens, qint64(15));
+        QCOMPARE(okRes.usages.first().totalTokens, qint64(57));
         QVERIFY(capturedRequest.contains("Authorization: Bearer sk-unit-test"));
         QVERIFY(capturedRequest.contains("name=\"model\""));
         QVERIFY(capturedRequest.contains("gpt-4o-mini-transcribe"));
@@ -597,6 +609,70 @@ private slots:
         const PipelineResult errRes = finishedSpy.at(0).at(0).value<PipelineResult>();
         QVERIFY(!errRes.ok);
         QVERIFY(errRes.error.contains("Invalid API key"));
+    }
+
+    void storeRecordsAndResetsModelUsage() {
+        QTemporaryDir dir;
+        Store store(dir.path() + "/cfg", dir.path() + "/data", dir.path() + "/run");
+        TokenUsage u1;
+        u1.backend = QStringLiteral("openai");
+        u1.model = QStringLiteral("gpt-4o-mini-transcribe");
+        u1.inputTokens = 100;
+        u1.audioInputTokens = 80;
+        u1.textInputTokens = 20;
+        u1.outputTokens = 30;
+        u1.totalTokens = 130;
+        u1.audioSeconds = 4.5;
+
+        TokenUsage u2 = u1;
+        u2.inputTokens = 50;
+        u2.audioInputTokens = 50;
+        u2.textInputTokens = 0;
+        u2.outputTokens = 10;
+        u2.totalTokens = 60;
+        u2.audioSeconds = 2.0;
+
+        TokenUsage u3;
+        u3.backend = QStringLiteral("codex");
+        u3.model = QStringLiteral("o3");
+        u3.inputTokens = 300;
+        u3.outputTokens = 90;
+        u3.totalTokens = 390;
+
+        QVERIFY(store.recordUsage({u1}));
+        QVERIFY(store.recordUsage({u2, u3}));
+
+        const QList<ModelUsageStats> stats = store.loadUsage();
+        QCOMPARE(stats.size(), 2);
+        QCOMPARE(stats[0].model, QString("o3"));
+        QCOMPARE(stats[0].requests, qint64(1));
+        QCOMPARE(stats[0].totalTokens, qint64(390));
+
+        QCOMPARE(stats[1].model, QString("gpt-4o-mini-transcribe"));
+        QCOMPARE(stats[1].requests, qint64(2));
+        QCOMPARE(stats[1].inputTokens, qint64(150));
+        QCOMPARE(stats[1].audioInputTokens, qint64(130));
+        QCOMPARE(stats[1].textInputTokens, qint64(20));
+        QCOMPARE(stats[1].outputTokens, qint64(40));
+        QCOMPARE(stats[1].totalTokens, qint64(190));
+        QCOMPARE(stats[1].audioSeconds, 6.5);
+
+        QVERIFY(store.resetUsage());
+        QVERIFY(store.loadUsage().isEmpty());
+    }
+
+    void pipelineParsesCodexUsageJsonl() {
+        const QByteArray jsonl =
+            "{\"type\":\"thread.started\",\"thread_id\":\"t1\"}\n"
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1200,\"cached_input_tokens\":400,"
+            "\"output_tokens\":85}}\n";
+        const TokenUsage u = Pipeline::parseCodexUsage(jsonl, QByteArray(), QStringLiteral("gpt-5"));
+        QCOMPARE(u.backend, QString("codex"));
+        QCOMPARE(u.model, QString("gpt-5"));
+        QCOMPARE(u.inputTokens, qint64(1200));
+        QCOMPARE(u.textInputTokens, qint64(800));
+        QCOMPARE(u.outputTokens, qint64(85));
+        QCOMPARE(u.totalTokens, qint64(1285));
     }
 
     void pipelineDetectsWavTailRmsAndHardwareHoldTimeout() {
@@ -910,6 +986,8 @@ private slots:
 
         QTest::keyClick(window, Qt::Key_4);
         QCOMPARE(stack->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_5);
+        QCOMPARE(stack->property("currentIndex").toInt(), 4);
         backend.setLanguage("sv");
         backend.setPostProcessBackend("codex");
         QCOMPARE(backend.language(), QString("sv"));

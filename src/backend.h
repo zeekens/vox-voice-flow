@@ -38,6 +38,11 @@ class Backend : public QObject {
 
     Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
+    Q_PROPERTY(QVariantList modelUsage READ modelUsage NOTIFY usageChanged)
+    Q_PROPERTY(qint64 totalTokensUsed READ totalTokensUsed NOTIFY usageChanged)
+    Q_PROPERTY(qint64 totalInputTokens READ totalInputTokens NOTIFY usageChanged)
+    Q_PROPERTY(qint64 totalOutputTokens READ totalOutputTokens NOTIFY usageChanged)
+    Q_PROPERTY(qint64 totalRequests READ totalRequests NOTIFY usageChanged)
     Q_PROPERTY(QStringList vocabularyTerms READ vocabularyTerms NOTIFY configChanged)
     Q_PROPERTY(QVariantList replacements READ replacements NOTIFY configChanged)
 
@@ -78,6 +83,11 @@ public:
 
     QVariantList modes() const;
     QVariantList history() const;
+    QVariantList modelUsage() const;
+    qint64 totalTokensUsed() const;
+    qint64 totalInputTokens() const;
+    qint64 totalOutputTokens() const;
+    qint64 totalRequests() const;
     QStringList vocabularyTerms() const { return m_config.vocabularyTerms; }
     QVariantList replacements() const;
 
@@ -118,6 +128,7 @@ public:
     Q_INVOKABLE void rerunHistory(int index, const QString &modeId = {}, const QString &backendOverride = {});
     Q_INVOKABLE void deleteHistory(int index);
     Q_INVOKABLE void clearHistory();
+    Q_INVOKABLE void resetUsage();
     Q_INVOKABLE void processTestText(const QString &text, const QString &modeId = {},
                                      const QString &backendOverride = {});
 
@@ -126,6 +137,7 @@ signals:
     void elapsedSecondsChanged();
     void configChanged();
     void historyChanged();
+    void usageChanged();
     void selectedHistoryIndexChanged();
     void raiseRequested();
 
@@ -143,6 +155,7 @@ private:
     Pipeline m_pipeline;
     AppConfig m_config;
     QList<HistoryEntry> m_history;
+    QList<ModelUsageStats> m_usage;
 
     bool m_recording = false;
     bool m_busy = false;

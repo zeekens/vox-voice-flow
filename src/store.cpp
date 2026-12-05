@@ -1,6 +1,8 @@
 #include "store.h"
 
+#include <QDateTime>
 #include <QDir>
+#include <algorithm>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -308,6 +310,21 @@ QList<HistoryEntry> Store::loadHistory() const {
         entry.rawText = obj.value(QStringLiteral("rawText")).toString();
         entry.finalText = obj.value(QStringLiteral("finalText")).toString();
         entry.error = obj.value(QStringLiteral("error")).toString();
+        const QJsonArray usagesArr = obj.value(QStringLiteral("usages")).toArray();
+        for (const QJsonValue &uVal : usagesArr) {
+            const QJsonObject uObj = uVal.toObject();
+            TokenUsage usage;
+            usage.backend = uObj.value(QStringLiteral("backend")).toString();
+            usage.model = uObj.value(QStringLiteral("model")).toString();
+            usage.inputTokens = uObj.value(QStringLiteral("inputTokens")).toInteger();
+            usage.audioInputTokens = uObj.value(QStringLiteral("audioInputTokens")).toInteger();
+            usage.textInputTokens = uObj.value(QStringLiteral("textInputTokens")).toInteger();
+            usage.outputTokens = uObj.value(QStringLiteral("outputTokens")).toInteger();
+            usage.totalTokens = uObj.value(QStringLiteral("totalTokens")).toInteger();
+            usage.audioSeconds = uObj.value(QStringLiteral("audioSeconds")).toDouble();
+            if (!usage.backend.isEmpty() || !usage.model.isEmpty() || usage.totalTokens > 0)
+                entry.usages.append(usage);
+        }
         entries.append(entry);
     }
     return entries;
@@ -330,6 +347,22 @@ bool Store::saveHistory(const QList<HistoryEntry> &entries, QString *error) cons
         obj.insert(QStringLiteral("rawText"), entry.rawText);
         obj.insert(QStringLiteral("finalText"), entry.finalText);
         obj.insert(QStringLiteral("error"), entry.error);
+        if (!entry.usages.isEmpty()) {
+            QJsonArray usagesArr;
+            for (const TokenUsage &u : entry.usages) {
+                QJsonObject uObj;
+                uObj.insert(QStringLiteral("backend"), u.backend);
+                uObj.insert(QStringLiteral("model"), u.model);
+                uObj.insert(QStringLiteral("inputTokens"), u.inputTokens);
+                uObj.insert(QStringLiteral("audioInputTokens"), u.audioInputTokens);
+                uObj.insert(QStringLiteral("textInputTokens"), u.textInputTokens);
+                uObj.insert(QStringLiteral("outputTokens"), u.outputTokens);
+                uObj.insert(QStringLiteral("totalTokens"), u.totalTokens);
+                uObj.insert(QStringLiteral("audioSeconds"), u.audioSeconds);
+                usagesArr.append(uObj);
+            }
+            obj.insert(QStringLiteral("usages"), usagesArr);
+        }
         arr.append(obj);
     }
     return writeJsonAtomic(historyPath(), QJsonDocument(arr).toJson(QJsonDocument::Indented), error);
@@ -341,6 +374,116 @@ bool Store::appendHistory(const HistoryEntry &entry, QString *error) const {
     while (entries.size() > kMaxHistoryEntries)
         entries.removeLast();
     return saveHistory(entries, error);
+}
+
+QList<ModelUsageStats> Store::loadUsage() const {
+    QList<ModelUsageStats> stats;
+    QFile file(usagePath());
+    if (!file.open(QIODevice::ReadOnly))
+        return stats;
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isArray())
+        return stats;
+
+    for (const QJsonValue &val : doc.array()) {
+        const QJsonObject obj = val.toObject();
+        ModelUsageStats s;
+        s.backend = obj.value(QStringLiteral("backend")).toString();
+        s.model = obj.value(QStringLiteral("model")).toString();
+        s.requests = obj.value(QStringLiteral("requests")).toInteger();
+        s.inputTokens = obj.value(QStringLiteral("inputTokens")).toInteger();
+        s.audioInputTokens = obj.value(QStringLiteral("audioInputTokens")).toInteger();
+        s.textInputTokens = obj.value(QStringLiteral("textInputTokens")).toInteger();
+        s.outputTokens = obj.value(QStringLiteral("outputTokens")).toInteger();
+        s.totalTokens = obj.value(QStringLiteral("totalTokens")).toInteger();
+        s.audioSeconds = obj.value(QStringLiteral("audioSeconds")).toDouble();
+        s.lastUsed = obj.value(QStringLiteral("lastUsed")).toString();
+        if (!s.model.isEmpty() || !s.backend.isEmpty())
+            stats.append(s);
+    }
+    return stats;
+}
+
+bool Store::saveUsage(const QList<ModelUsageStats> &stats, QString *error) const {
+    QList<ModelUsageStats> sorted = stats;
+    std::sort(sorted.begin(), sorted.end(), [](const ModelUsageStats &a, const ModelUsageStats &b) {
+        if (a.totalTokens != b.totalTokens)
+            return a.totalTokens > b.totalTokens;
+        if (a.requests != b.requests)
+            return a.requests > b.requests;
+        return a.model < b.model;
+    });
+
+    QJsonArray arr;
+    for (const ModelUsageStats &s : sorted) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("backend"), s.backend);
+        obj.insert(QStringLiteral("model"), s.model);
+        obj.insert(QStringLiteral("requests"), s.requests);
+        obj.insert(QStringLiteral("inputTokens"), s.inputTokens);
+        obj.insert(QStringLiteral("audioInputTokens"), s.audioInputTokens);
+        obj.insert(QStringLiteral("textInputTokens"), s.textInputTokens);
+        obj.insert(QStringLiteral("outputTokens"), s.outputTokens);
+        obj.insert(QStringLiteral("totalTokens"), s.totalTokens);
+        obj.insert(QStringLiteral("audioSeconds"), s.audioSeconds);
+        obj.insert(QStringLiteral("lastUsed"), s.lastUsed);
+        arr.append(obj);
+    }
+    return writeJsonAtomic(usagePath(), QJsonDocument(arr).toJson(QJsonDocument::Indented), error);
+}
+
+bool Store::recordUsage(const QList<TokenUsage> &events, QString *error) const {
+    if (events.isEmpty())
+        return true;
+
+    QList<ModelUsageStats> stats = loadUsage();
+    const QString now = QDateTime::currentDateTime().toString(Qt::ISODate);
+
+    for (const TokenUsage &ev : events) {
+        const QString backend = ev.backend.trimmed();
+        const QString model = ev.model.trimmed().isEmpty() ? backend : ev.model.trimmed();
+        if (backend.isEmpty() && model.isEmpty())
+            continue;
+
+        const qint64 total = ev.totalTokens > 0 ? ev.totalTokens : (ev.inputTokens + ev.outputTokens);
+        bool merged = false;
+        for (ModelUsageStats &s : stats) {
+            if (s.backend == backend && s.model == model) {
+                ++s.requests;
+                s.inputTokens += ev.inputTokens;
+                s.audioInputTokens += ev.audioInputTokens;
+                s.textInputTokens += ev.textInputTokens;
+                s.outputTokens += ev.outputTokens;
+                s.totalTokens += total;
+                s.audioSeconds += ev.audioSeconds;
+                s.lastUsed = now;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            ModelUsageStats created;
+            created.backend = backend;
+            created.model = model;
+            created.requests = 1;
+            created.inputTokens = ev.inputTokens;
+            created.audioInputTokens = ev.audioInputTokens;
+            created.textInputTokens = ev.textInputTokens;
+            created.outputTokens = ev.outputTokens;
+            created.totalTokens = total;
+            created.audioSeconds = ev.audioSeconds;
+            created.lastUsed = now;
+            stats.append(created);
+        }
+    }
+
+    return saveUsage(stats, error);
+}
+
+bool Store::resetUsage(QString *error) const {
+    return saveUsage({}, error);
 }
 
 QString Store::applyReplacements(const QString &text, const QList<ReplacementRule> &rules) {

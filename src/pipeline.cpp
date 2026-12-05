@@ -5,9 +5,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHttpMultiPart>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
 #include <QThread>
@@ -463,7 +465,8 @@ void Pipeline::runStage1Agy(const QString &audioPath, bool twoStage) {
 
     const QString prompt = buildAgyAudioPrompt(audioPath, m_job->mode, m_job->language, m_job->config.vocabularyTerms,
                                                m_job->config.replacements, twoStage);
-    runAgyViaWorkerOrDirect(prompt, audioPath, [this, twoStage](bool ok, const QString &raw, const QString &err) {
+    runAgyViaWorkerOrDirect(prompt, audioPath, [this, twoStage](bool ok, const QString &raw, const QString &err,
+                                                                const TokenUsage &usage) {
         if (!m_job)
             return;
         if (!ok) {
@@ -475,6 +478,15 @@ void Pipeline::runStage1Agy(const QString &audioPath, bool twoStage) {
             failJob(QStringLiteral("No speech detected in recording."));
             return;
         }
+        TokenUsage recorded = usage;
+        recorded.backend = QStringLiteral("agy");
+        if (recorded.model.isEmpty()) {
+            const QString cfgModel = m_job->config.agyModel.trimmed();
+            recorded.model = cfgModel.isEmpty() ? QStringLiteral("agy-default") : cfgModel;
+        }
+        recorded.audioSeconds = m_job->durationMs > 0 ? (m_job->durationMs / 1000.0) : 0.0;
+        m_job->usages.append(recorded);
+
         m_job->rawText = text;
         if (twoStage)
             startStage2();
@@ -542,7 +554,7 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
     multiPart->setParent(reply);
     m_activeReply = reply;
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, twoStage]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, model, twoStage]() {
         if (reply != m_activeReply) {
             reply->deleteLater();
             return;
@@ -574,6 +586,7 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
             return;
         }
 
+        m_job->usages.append(parseOpenAiUsage(obj, model, m_job->durationMs));
         m_job->rawText = text;
         if (twoStage)
             startStage2();
@@ -593,7 +606,8 @@ void Pipeline::startStage2() {
                                                   m_job->config.vocabularyTerms, m_job->config.replacements);
 
     if (backend == QLatin1String("agy")) {
-        runAgyViaWorkerOrDirect(prompt, QString(), [this](bool ok, const QString &raw, const QString &err) {
+        runAgyViaWorkerOrDirect(prompt, QString(), [this](bool ok, const QString &raw, const QString &err,
+                                                         const TokenUsage &usage) {
             if (!m_job)
                 return;
             if (!ok) {
@@ -605,6 +619,13 @@ void Pipeline::startStage2() {
                 failJob(QStringLiteral("agy returned empty output."));
                 return;
             }
+            TokenUsage recorded = usage;
+            recorded.backend = QStringLiteral("agy");
+            if (recorded.model.isEmpty()) {
+                const QString cfgModel = m_job->config.agyModel.trimmed();
+                recorded.model = cfgModel.isEmpty() ? QStringLiteral("agy-default") : cfgModel;
+            }
+            m_job->usages.append(recorded);
             finishWithText(output);
         });
         return;
@@ -631,6 +652,7 @@ void Pipeline::startStage2() {
              << QStringLiteral("--skip-git-repo-check")
              << QStringLiteral("--sandbox") << QStringLiteral("read-only")
              << QStringLiteral("--color") << QStringLiteral("never")
+             << QStringLiteral("--json")
              << QStringLiteral("-o") << m_job->codexOutFile
              << QStringLiteral("-C") << m_job->tempDir->path();
         if (!m_job->config.codexModel.trimmed().isEmpty())
@@ -673,6 +695,23 @@ void Pipeline::startStage2() {
                 QFile outFile(m_job->codexOutFile);
                 if (outFile.open(QIODevice::ReadOnly))
                     output = cleanModelOutput(QString::fromUtf8(outFile.readAll()));
+                if (output.isEmpty()) {
+                    // Extract final agent_message if Codex printed JSONL events to stdout.
+                    for (const QByteArray &line : stdOut.split('\n')) {
+                        const QByteArray trimmed = line.trimmed();
+                        if (trimmed.isEmpty())
+                            continue;
+                        const QJsonDocument doc = QJsonDocument::fromJson(trimmed);
+                        if (!doc.isObject())
+                            continue;
+                        const QJsonObject itemObj = doc.object().value(QStringLiteral("item")).toObject();
+                        if (itemObj.value(QStringLiteral("type")).toString() == QLatin1String("agent_message")) {
+                            const QString text = cleanModelOutput(itemObj.value(QStringLiteral("text")).toString());
+                            if (!text.isEmpty())
+                                output = text;
+                        }
+                    }
+                }
                 if (output.isEmpty())
                     output = cleanModelOutput(QString::fromUtf8(stdOut));
 
@@ -681,6 +720,7 @@ void Pipeline::startStage2() {
                     return;
                 }
 
+                m_job->usages.append(parseCodexUsage(stdOut, stdErr, m_job->config.codexModel));
                 finishWithText(output);
             });
 
@@ -690,7 +730,7 @@ void Pipeline::startStage2() {
 
 void Pipeline::runAgyViaWorkerOrDirect(
     const QString &prompt, const QString &audioPath,
-    std::function<void(bool ok, const QString &text, const QString &error)> onDone) {
+    std::function<void(bool ok, const QString &text, const QString &error, const TokenUsage &usage)> onDone) {
     if (!m_job)
         return;
 
@@ -765,8 +805,19 @@ void Pipeline::runAgyViaWorkerOrDirect(
         *finishedFlag = true;
         cleanupSocket();
         const QJsonObject obj = doc.object();
+        TokenUsage usage;
+        const QJsonObject uObj = obj.value(QStringLiteral("usage")).toObject();
+        if (!uObj.isEmpty()) {
+            usage.inputTokens = uObj.value(QStringLiteral("input_tokens")).toInteger(
+                uObj.value(QStringLiteral("prompt_tokens")).toInteger());
+            usage.outputTokens = uObj.value(QStringLiteral("output_tokens")).toInteger(
+                uObj.value(QStringLiteral("completion_tokens")).toInteger());
+            usage.totalTokens = uObj.value(QStringLiteral("total_tokens")).toInteger();
+            if (usage.totalTokens <= 0)
+                usage.totalTokens = usage.inputTokens + usage.outputTokens;
+        }
         onDone(obj.value(QStringLiteral("ok")).toBool(), obj.value(QStringLiteral("text")).toString(),
-               obj.value(QStringLiteral("error")).toString());
+               obj.value(QStringLiteral("error")).toString(), usage);
     };
 
     connect(sock, &QLocalSocket::readyRead, this, [sock, buffer, handleReplyBytes]() {
@@ -801,8 +852,9 @@ void Pipeline::runAgyViaWorkerOrDirect(
     sock->connectToServer(m_tools.workerSocketPath);
 }
 
-void Pipeline::runDirectAgy(const QString &prompt, const QString &audioPath,
-                            std::function<void(bool ok, const QString &text, const QString &error)> onDone) {
+void Pipeline::runDirectAgy(
+    const QString &prompt, const QString &audioPath,
+    std::function<void(bool ok, const QString &text, const QString &error, const TokenUsage &usage)> onDone) {
     if (!m_job)
         return;
 
@@ -826,7 +878,7 @@ void Pipeline::runDirectAgy(const QString &prompt, const QString &audioPath,
         if (err == QProcess::FailedToStart) {
             m_activeProcess = nullptr;
             proc->deleteLater();
-            onDone(false, {}, QStringLiteral("Failed to start %1: %2").arg(m_tools.agy, proc->errorString()));
+            onDone(false, {}, QStringLiteral("Failed to start %1: %2").arg(m_tools.agy, proc->errorString()), {});
         }
     });
 
@@ -842,10 +894,10 @@ void Pipeline::runDirectAgy(const QString &prompt, const QString &audioPath,
                 proc->deleteLater();
 
                 if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-                    onDone(false, {}, formatProcessError(m_tools.agy, exitCode, exitStatus, stdOut, stdErr));
+                    onDone(false, {}, formatProcessError(m_tools.agy, exitCode, exitStatus, stdOut, stdErr), {});
                     return;
                 }
-                onDone(true, QString::fromUtf8(stdOut), {});
+                onDone(true, QString::fromUtf8(stdOut), {}, {});
             });
 
     proc->start(m_tools.agy, args);
@@ -870,6 +922,7 @@ void Pipeline::finishWithText(const QString &text) {
     result.transcriptionBackend = m_job->transcriptionBackend;
     result.postProcessBackend = m_job->postProcessBackend;
     result.durationMs = m_job->durationMs;
+    result.usages = m_job->usages;
 
     const bool doPaste = m_job->doPaste;
     const QString textToDeliver = result.finalText;
@@ -1276,4 +1329,78 @@ QString Pipeline::shellQuote(const QString &arg) {
     QString quoted = arg;
     quoted.replace(QStringLiteral("'"), QStringLiteral("'\\''"));
     return QLatin1Char('\'') + quoted + QLatin1Char('\'');
+}
+
+TokenUsage Pipeline::parseOpenAiUsage(const QJsonObject &responseObj, const QString &model, int fallbackDurationMs) {
+    TokenUsage usage;
+    usage.backend = QStringLiteral("openai");
+    usage.model = model.trimmed().isEmpty() ? QStringLiteral("gpt-4o-mini-transcribe") : model.trimmed();
+
+    const QJsonObject uObj = responseObj.value(QStringLiteral("usage")).toObject();
+    usage.inputTokens = uObj.value(QStringLiteral("input_tokens")).toInteger(
+        uObj.value(QStringLiteral("prompt_tokens")).toInteger());
+    usage.outputTokens = uObj.value(QStringLiteral("output_tokens")).toInteger(
+        uObj.value(QStringLiteral("completion_tokens")).toInteger());
+    usage.totalTokens = uObj.value(QStringLiteral("total_tokens")).toInteger();
+
+    const QJsonObject details = uObj.value(QStringLiteral("input_token_details")).toObject();
+    usage.audioInputTokens = details.value(QStringLiteral("audio_tokens")).toInteger();
+    usage.textInputTokens = details.value(QStringLiteral("text_tokens")).toInteger();
+
+    if (usage.totalTokens <= 0)
+        usage.totalTokens = usage.inputTokens + usage.outputTokens;
+
+    const double seconds = uObj.value(QStringLiteral("seconds")).toDouble(
+        responseObj.value(QStringLiteral("duration")).toDouble(0.0));
+    usage.audioSeconds = seconds > 0.0 ? seconds : (fallbackDurationMs > 0 ? fallbackDurationMs / 1000.0 : 0.0);
+    return usage;
+}
+
+TokenUsage Pipeline::parseCodexUsage(const QByteArray &stdOut, const QByteArray &stdErr,
+                                     const QString &fallbackModel) {
+    TokenUsage usage;
+    usage.backend = QStringLiteral("codex");
+    usage.model = fallbackModel.trimmed().isEmpty() ? QStringLiteral("codex-default") : fallbackModel.trimmed();
+
+    for (const QByteArray &line : stdOut.split('\n')) {
+        const QByteArray trimmed = line.trimmed();
+        if (trimmed.isEmpty() || !trimmed.startsWith('{'))
+            continue;
+        const QJsonDocument doc = QJsonDocument::fromJson(trimmed);
+        if (!doc.isObject())
+            continue;
+        const QJsonObject obj = doc.object();
+        const QString lineModel = obj.value(QStringLiteral("model")).toString().trimmed();
+        if (!lineModel.isEmpty())
+            usage.model = lineModel;
+
+        const QJsonObject uObj = obj.value(QStringLiteral("usage")).toObject();
+        if (!uObj.isEmpty()) {
+            const qint64 inTok = uObj.value(QStringLiteral("input_tokens")).toInteger(
+                uObj.value(QStringLiteral("prompt_tokens")).toInteger());
+            const qint64 cachedTok = uObj.value(QStringLiteral("cached_input_tokens")).toInteger();
+            const qint64 outTok = uObj.value(QStringLiteral("output_tokens")).toInteger(
+                uObj.value(QStringLiteral("completion_tokens")).toInteger());
+            const qint64 totalTok = uObj.value(QStringLiteral("total_tokens")).toInteger();
+            usage.inputTokens += inTok;
+            usage.textInputTokens += inTok > cachedTok ? (inTok - cachedTok) : inTok;
+            usage.outputTokens += outTok;
+            usage.totalTokens += totalTok > 0 ? totalTok : (inTok + outTok);
+        }
+    }
+
+    if (usage.totalTokens == 0 && !stdErr.isEmpty()) {
+        const QRegularExpression re(QStringLiteral("tokens used\\s*\\n?\\s*([0-9][0-9,]*)"),
+                                    QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch m = re.match(QString::fromUtf8(stdErr));
+        if (m.hasMatch()) {
+            QString num = m.captured(1);
+            num.remove(QLatin1Char(','));
+            usage.totalTokens = num.toLongLong();
+        }
+    }
+
+    if (usage.totalTokens <= 0)
+        usage.totalTokens = usage.inputTokens + usage.outputTokens;
+    return usage;
 }

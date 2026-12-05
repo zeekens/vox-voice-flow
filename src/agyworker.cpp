@@ -366,8 +366,17 @@ void AgyWorker::handleAgyLine(const QByteArray &line) {
         m_requestTimer.stop();
         if (m_activeClient) {
             if (status == QLatin1String("SUCCESS")) {
-                replyAndClose(m_activeClient,
-                              {{QStringLiteral("ok"), true}, {QStringLiteral("text"), response}});
+                QJsonObject reply{{QStringLiteral("ok"), true}, {QStringLiteral("text"), response}};
+                QJsonObject usageObj = result.value(QStringLiteral("usage")).toObject();
+                if (usageObj.isEmpty())
+                    usageObj = obj.value(QStringLiteral("usage")).toObject();
+                if (usageObj.isEmpty())
+                    usageObj = result.value(QStringLiteral("token_usage")).toObject();
+                if (usageObj.isEmpty())
+                    usageObj = result.value(QStringLiteral("stats")).toObject();
+                if (!usageObj.isEmpty())
+                    reply.insert(QStringLiteral("usage"), usageObj);
+                replyAndClose(m_activeClient, reply);
             } else {
                 const QString msg = errorText.isEmpty() ? QStringLiteral("agy failed with status ") + status : errorText;
                 replyAndClose(m_activeClient, {{QStringLiteral("ok"), false}, {QStringLiteral("error"), msg}});

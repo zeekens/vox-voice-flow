@@ -43,6 +43,7 @@ void printHelp() {
         << "  vox process <text|-> [options]   Process text with a prompt mode\n"
         << "  vox modes [--json]               List available modes\n"
         << "  vox history [--limit N] [--json] Show recent dictation history\n"
+        << "  vox usage [--reset] [--json]     Show or reset per-model token usage\n"
         << "  vox set <key> <value> [--json]   Update config (stt, post, language, mode, openai-key, ...)\n"
         << "  vox worker                       Run persistent warm agy worker\n"
         << "  vox glow [--phase state]         Show cyberpunk border glow overlay\n\n"
@@ -86,6 +87,7 @@ struct CliOptions {
     QString language;
     int limit = 20;
     bool json = false;
+    bool reset = false;
     bool hasPasteFlag = false;
     bool pasteValue = true;
     bool help = false;
@@ -115,6 +117,8 @@ CliOptions parseArgs(const QStringList &args) {
         const QString &a = args[i];
         if (a == QLatin1String("--json")) {
             opts.json = true;
+        } else if (a == QLatin1String("--reset")) {
+            opts.reset = true;
         } else if (a == QLatin1String("--paste")) {
             opts.hasPasteFlag = true;
             opts.pasteValue = true;
@@ -176,6 +180,26 @@ QJsonObject resultToJson(const PipelineResult &result) {
     obj.insert(QStringLiteral("durationMs"), result.durationMs);
     obj.insert(QStringLiteral("rawText"), result.rawText);
     obj.insert(QStringLiteral("finalText"), result.finalText);
+    if (!result.usages.isEmpty()) {
+        qint64 totalTokens = 0;
+        QJsonArray uArr;
+        for (const TokenUsage &u : result.usages) {
+            const qint64 uTot = u.totalTokens > 0 ? u.totalTokens : (u.inputTokens + u.outputTokens);
+            totalTokens += uTot;
+            QJsonObject uObj;
+            uObj.insert(QStringLiteral("backend"), u.backend);
+            uObj.insert(QStringLiteral("model"), u.model);
+            uObj.insert(QStringLiteral("inputTokens"), u.inputTokens);
+            uObj.insert(QStringLiteral("audioInputTokens"), u.audioInputTokens);
+            uObj.insert(QStringLiteral("textInputTokens"), u.textInputTokens);
+            uObj.insert(QStringLiteral("outputTokens"), u.outputTokens);
+            uObj.insert(QStringLiteral("totalTokens"), uTot);
+            uObj.insert(QStringLiteral("audioSeconds"), u.audioSeconds);
+            uArr.append(uObj);
+        }
+        obj.insert(QStringLiteral("totalTokens"), totalTokens);
+        obj.insert(QStringLiteral("usages"), uArr);
+    }
     if (!result.error.isEmpty())
         obj.insert(QStringLiteral("error"), result.error);
     return obj;
@@ -246,7 +270,9 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     entry.postProcessBackend = captured.postProcessBackend;
     entry.rawText = captured.rawText;
     entry.finalText = captured.finalText;
+    entry.usages = captured.usages;
     store.appendHistory(entry);
+    store.recordUsage(captured.usages);
 
     if (config.notifyOnEvents) {
         QString preview = captured.finalText.simplified();
@@ -429,6 +455,68 @@ int runCli(int argc, char *argv[]) {
             QTextStream out(stdout);
             for (const Mode &m : config.modes)
                 out << (m.id == config.activeModeId ? "* " : "  ") << m.id << "\t" << m.name << "\n";
+        }
+        return 0;
+    }
+
+    if (opts.command == QLatin1String("usage")) {
+        if (opts.reset) {
+            QString resetErr;
+            if (!store.resetUsage(&resetErr)) {
+                QTextStream(stderr) << resetErr << "\n";
+                return 1;
+            }
+            if (opts.json)
+                printJson({{QStringLiteral("ok"), true}, {QStringLiteral("reset"), true}});
+            else
+                QTextStream(stdout) << "Token usage reset.\n";
+            return 0;
+        }
+        const QList<ModelUsageStats> stats = store.loadUsage();
+        qint64 totalTokens = 0;
+        qint64 totalInput = 0;
+        qint64 totalOutput = 0;
+        qint64 totalReq = 0;
+        for (const ModelUsageStats &s : stats) {
+            totalTokens += s.totalTokens;
+            totalInput += s.inputTokens;
+            totalOutput += s.outputTokens;
+            totalReq += s.requests;
+        }
+        if (opts.json) {
+            QJsonArray arr;
+            for (const ModelUsageStats &s : stats) {
+                QJsonObject obj;
+                obj.insert(QStringLiteral("backend"), s.backend);
+                obj.insert(QStringLiteral("model"), s.model);
+                obj.insert(QStringLiteral("requests"), s.requests);
+                obj.insert(QStringLiteral("inputTokens"), s.inputTokens);
+                obj.insert(QStringLiteral("audioInputTokens"), s.audioInputTokens);
+                obj.insert(QStringLiteral("textInputTokens"), s.textInputTokens);
+                obj.insert(QStringLiteral("outputTokens"), s.outputTokens);
+                obj.insert(QStringLiteral("totalTokens"), s.totalTokens);
+                obj.insert(QStringLiteral("audioSeconds"), s.audioSeconds);
+                obj.insert(QStringLiteral("lastUsed"), s.lastUsed);
+                arr.append(obj);
+            }
+            QJsonObject root;
+            root.insert(QStringLiteral("totalTokens"), totalTokens);
+            root.insert(QStringLiteral("totalInputTokens"), totalInput);
+            root.insert(QStringLiteral("totalOutputTokens"), totalOutput);
+            root.insert(QStringLiteral("totalRequests"), totalReq);
+            root.insert(QStringLiteral("models"), arr);
+            printJson(root);
+        } else {
+            QTextStream out(stdout);
+            out << "Total tokens: " << totalTokens << " (in: " << totalInput << ", out: " << totalOutput
+                << ", requests: " << totalReq << ")\n";
+            for (const ModelUsageStats &s : stats) {
+                out << "  " << s.model << " [" << s.backend << "]: " << s.totalTokens << " tokens (" << s.inputTokens
+                    << " in / " << s.outputTokens << " out, " << s.requests << " req";
+                if (s.audioSeconds > 0.0)
+                    out << ", " << QString::number(s.audioSeconds, 'f', 1) << "s audio";
+                out << ")\n";
+            }
         }
         return 0;
     }

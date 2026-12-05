@@ -47,6 +47,7 @@ struct PipelineResult {
     QString transcriptionBackend;
     QString postProcessBackend;
     int durationMs = 0;
+    QList<TokenUsage> usages;
 };
 
 // Async dictation recording and two-stage agy/codex processing pipeline.
@@ -102,6 +103,10 @@ public:
                                           const QStringList &terms, const QList<ReplacementRule> &replacements);
     static QString cleanModelOutput(const QString &raw);
     static QString shellQuote(const QString &arg);
+    static TokenUsage parseOpenAiUsage(const QJsonObject &responseObj, const QString &model,
+                                       int fallbackDurationMs = 0);
+    static TokenUsage parseCodexUsage(const QByteArray &stdOut, const QByteArray &stdErr,
+                                      const QString &fallbackModel);
 
 signals:
     void recordingStarted();
@@ -126,16 +131,19 @@ private:
         bool textOnly = false;
         std::unique_ptr<QTemporaryDir> tempDir;
         QString codexOutFile;
+        QList<TokenUsage> usages;
     };
 
     void startStage1();
     void runStage1Agy(const QString &audioPath, bool twoStage);
     void runStage1OpenAi(const QString &audioPath, const QString &apiKey, bool twoStage);
     void startStage2();
-    void runAgyViaWorkerOrDirect(const QString &prompt, const QString &audioPath,
-                                 std::function<void(bool ok, const QString &text, const QString &error)> onDone);
-    void runDirectAgy(const QString &prompt, const QString &audioPath,
-                      std::function<void(bool ok, const QString &text, const QString &error)> onDone);
+    void runAgyViaWorkerOrDirect(
+        const QString &prompt, const QString &audioPath,
+        std::function<void(bool ok, const QString &text, const QString &error, const TokenUsage &usage)> onDone);
+    void runDirectAgy(
+        const QString &prompt, const QString &audioPath,
+        std::function<void(bool ok, const QString &text, const QString &error, const TokenUsage &usage)> onDone);
     void finishWithText(const QString &text);
     void failJob(const QString &error);
     void cleanupActiveProcess();
