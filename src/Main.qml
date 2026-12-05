@@ -22,6 +22,7 @@ ApplicationWindow {
     property int section: 0
     property int selectedModeIndex: 0
     property bool showRawText: false
+    property bool showOpenAiKey: false
 
     readonly property bool typing: (win.activeFocusItem instanceof TextInput)
                                    || (win.activeFocusItem instanceof TextEdit)
@@ -87,6 +88,8 @@ ApplicationWindow {
     }
 
     function backendLabel(code) {
+        if (code === "openai")
+            return "OpenAI"
         if (code === "agy")
             return "agy"
         if (code === "codex")
@@ -1166,14 +1169,88 @@ ApplicationWindow {
                                             textRole: "label"
                                             valueRole: "value"
                                             model: [
+                                                { value: "openai", label: qsTr("OpenAI API (fast direct STT)") },
                                                 { value: "agy", label: qsTr("Antigravity CLI (agy, zero local models)") },
                                                 { value: "superwhisper", label: qsTr("Superwhisper CLI") },
                                                 { value: "custom", label: qsTr("Custom command") }
                                             ]
-                                            currentIndex: backend.transcriptionBackend === "superwhisper"
-                                                          ? 1
-                                                          : (backend.transcriptionBackend === "custom" ? 2 : 0)
+                                            currentIndex: backend.transcriptionBackend === "openai"
+                                                          ? 0
+                                                          : (backend.transcriptionBackend === "agy"
+                                                             ? 1
+                                                             : (backend.transcriptionBackend === "superwhisper" ? 2 : 3))
                                             onActivated: backend.setTranscriptionBackend(currentValue)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.transcriptionBackend === "openai"
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 200
+                                            text: qsTr("OpenAI API key")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            TextField {
+                                                objectName: "openaiKeyField"
+                                                Layout.fillWidth: true
+                                                text: backend.openaiApiKey
+                                                echoMode: win.showOpenAiKey ? TextInput.Normal : TextInput.Password
+                                                placeholderText: backend.openaiKeyFromEnv
+                                                                 ? qsTr("Using OPENAI_API_KEY env var")
+                                                                 : qsTr("Paste API key")
+                                                onEditingFinished: backend.setOpenaiApiKey(text)
+                                            }
+
+                                            Button {
+                                                text: win.showOpenAiKey ? qsTr("Hide") : qsTr("Show")
+                                                Material.roundedScale: theme.radius
+                                                focusPolicy: Qt.NoFocus
+                                                onClicked: win.showOpenAiKey = !win.showOpenAiKey
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.transcriptionBackend === "openai"
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 200
+                                            text: qsTr("OpenAI model")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        TextField {
+                                            Layout.fillWidth: true
+                                            text: backend.openaiModel
+                                            onEditingFinished: backend.setOpenaiModel(text)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.transcriptionBackend === "openai"
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 200
+                                            text: qsTr("Transcription URL")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        TextField {
+                                            Layout.fillWidth: true
+                                            text: backend.openaiBaseUrl
+                                            onEditingFinished: backend.setOpenaiBaseUrl(text)
                                         }
                                     }
 
@@ -1293,6 +1370,14 @@ ApplicationWindow {
                                         text: qsTr("Show desktop notifications when recording or transcribing")
                                         checked: backend.notifyOnEvents
                                         onToggled: backend.setNotifyOnEvents(checked)
+                                    }
+
+                                    Switch {
+                                        objectName: "borderGlowSwitch"
+                                        Layout.fillWidth: true
+                                        text: qsTr("Show full-screen cyberpunk border glow while listening")
+                                        checked: backend.borderGlow
+                                        onToggled: backend.setBorderGlow(checked)
                                     }
 
                                     Label {

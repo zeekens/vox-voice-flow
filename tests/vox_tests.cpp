@@ -11,6 +11,8 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -485,6 +487,114 @@ private slots:
         QVERIFY(QString::fromUtf8(agyArgs.readAll()).contains(".ogg"));
         // Temporary .ogg must be cleaned up after completion.
         QVERIFY(QDir(dir.path()).entryList({"*.ogg"}, QDir::Files).isEmpty());
+    }
+
+    void storeSavesOpenAiConfigWithOwnerOnlyPermissions() {
+        QTemporaryDir dir;
+        Store store(dir.path() + "/cfg", dir.path() + "/data", dir.path() + "/run");
+
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = QStringLiteral("openai");
+        cfg.openaiApiKey = QStringLiteral("sk-test-secret-123");
+        cfg.openaiModel = QStringLiteral("gpt-4o-transcribe");
+        cfg.openaiBaseUrl = QStringLiteral("http://127.0.0.1:9999/v1/audio/transcriptions");
+        cfg.borderGlow = false;
+        QVERIFY(store.saveConfig(cfg));
+
+        const QFileInfo info(store.configPath());
+        QVERIFY(info.exists());
+        QCOMPARE(info.permissions() & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther),
+                 QFileDevice::Permissions());
+
+        const AppConfig reloaded = store.loadConfig();
+        QCOMPARE(reloaded.transcriptionBackend, QString("openai"));
+        QCOMPARE(reloaded.openaiApiKey, QString("sk-test-secret-123"));
+        QCOMPARE(reloaded.openaiModel, QString("gpt-4o-transcribe"));
+        QCOMPARE(reloaded.openaiBaseUrl, QString("http://127.0.0.1:9999/v1/audio/transcriptions"));
+        QCOMPARE(reloaded.borderGlow, false);
+    }
+
+    void pipelineUploadsToOpenAiCompatibleEndpoint() {
+        QTemporaryDir dir;
+        const QString wav = dir.filePath("clip.wav");
+        QVERIFY(write(wav, fakeWavBytes()));
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        QByteArray capturedRequest;
+        bool returnError = false;
+
+        connect(&server, &QTcpServer::newConnection, this, [&]() {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                auto expectedLen = std::make_shared<qsizetype>(-1);
+                auto headerEnd = std::make_shared<qsizetype>(-1);
+                connect(sock, &QTcpSocket::readyRead, this, [&, sock, buf, expectedLen, headerEnd]() {
+                    buf->append(sock->readAll());
+                    if (*headerEnd < 0) {
+                        *headerEnd = buf->indexOf("\r\n\r\n");
+                        if (*headerEnd >= 0) {
+                            const QByteArray hdrs = buf->left(*headerEnd);
+                            const QRegularExpression clRe(QStringLiteral("Content-Length:\\s*(\\d+)"),
+                                                          QRegularExpression::CaseInsensitiveOption);
+                            const auto m = clRe.match(QString::fromLatin1(hdrs));
+                            *expectedLen = m.hasMatch() ? m.captured(1).toLongLong() : 0;
+                        }
+                    }
+                    if (*headerEnd >= 0 && buf->size() >= *headerEnd + 4 + *expectedLen) {
+                        capturedRequest = *buf;
+                        const QByteArray body = returnError
+                                                    ? QByteArrayLiteral("{\"error\":{\"message\":\"Invalid API key\"}}")
+                                                    : QByteArrayLiteral("{\"text\":\"Hej super whisper\"}");
+                        const QByteArray status = returnError ? QByteArrayLiteral("401 Unauthorized")
+                                                              : QByteArrayLiteral("200 OK");
+                        sock->write("HTTP/1.1 " + status
+                                    + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    }
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        ToolPaths tools;
+        tools.ffmpeg.clear();
+        Pipeline pipeline(tools);
+        QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
+
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = QStringLiteral("openai");
+        cfg.postProcessBackend = QStringLiteral("none");
+        cfg.openaiApiKey = QStringLiteral("sk-unit-test");
+        cfg.openaiModel = QStringLiteral("gpt-4o-mini-transcribe");
+        cfg.openaiBaseUrl = QStringLiteral("http://127.0.0.1:%1/v1/audio/transcriptions").arg(server.serverPort());
+
+        pipeline.runAudioPipeline(wav, cfg, QStringLiteral("clean"), QStringLiteral("sv"), false, 900);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+
+        const PipelineResult okRes = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY2(okRes.ok, qPrintable(okRes.error));
+        QCOMPARE(okRes.finalText, QString("Hej Superwhisper"));
+        QVERIFY(capturedRequest.contains("Authorization: Bearer sk-unit-test"));
+        QVERIFY(capturedRequest.contains("name=\"model\""));
+        QVERIFY(capturedRequest.contains("gpt-4o-mini-transcribe"));
+        QVERIFY(capturedRequest.contains("name=\"language\""));
+        QVERIFY(capturedRequest.contains("\r\n\r\nsv\r\n"));
+        QVERIFY(capturedRequest.contains("name=\"prompt\""));
+        QVERIFY(capturedRequest.contains("Omarchy"));
+        QVERIFY(capturedRequest.contains("filename=\"audio.wav\""));
+
+        // Verify HTTP error body is surfaced cleanly.
+        returnError = true;
+        finishedSpy.clear();
+        pipeline.runAudioPipeline(wav, cfg, QStringLiteral("clean"), QStringLiteral("sv"), false, 900);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+        const PipelineResult errRes = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY(!errRes.ok);
+        QVERIFY(errRes.error.contains("Invalid API key"));
     }
 
     void pipelineRunsTwoStageAgyAndCodex() {

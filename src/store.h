@@ -36,11 +36,15 @@ struct AppConfig {
     QString postProcessBackend = QStringLiteral("none");
     QString agyModel = QStringLiteral("gemini-4-hydrogen-low");
     QString codexModel;
+    QString openaiApiKey;
+    QString openaiModel = QStringLiteral("gpt-4o-mini-transcribe");
+    QString openaiBaseUrl = QStringLiteral("https://api.openai.com/v1/audio/transcriptions");
     QString customSttCommand;
     QString language = QStringLiteral("auto");
     QString activeModeId = QStringLiteral("clean");
     bool autoPaste = true;
     bool notifyOnEvents = true;
+    bool borderGlow = true;
     QList<Mode> modes;
     QStringList vocabularyTerms;
     QList<ReplacementRule> replacements;
@@ -58,6 +62,7 @@ public:
     QString historyPath() const { return m_dataDir + QStringLiteral("/history.json"); }
     QString socketPath() const { return m_runtimeDir + QStringLiteral("/vox.sock"); }
     QString workerSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-agy.sock"); }
+    QString glowSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-glow.sock"); }
     QString recordingStatePath() const { return m_runtimeDir + QStringLiteral("/vox-recording.json"); }
 
     AppConfig loadConfig() const;

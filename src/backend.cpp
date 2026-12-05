@@ -59,6 +59,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         emit elapsedSecondsChanged();
         m_elapsedTimer.start();
         setStatus(true, false, QStringLiteral("recording"), activeModeName());
+        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+            Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                   QStringLiteral("listening"));
         if (m_config.notifyOnEvents)
             m_pipeline.sendNotification(QStringLiteral("Vox"),
                                         QStringLiteral("Listening (%1)...").arg(activeModeName()), 0);
@@ -69,6 +72,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         if (!m_activeWavPath.isEmpty())
             QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
+        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+            Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                   QStringLiteral("hide"));
         setStatus(false, false, QStringLiteral("error"), {}, error);
         if (m_config.notifyOnEvents)
             m_pipeline.sendNotification(QStringLiteral("Vox"), error, 6000);
@@ -77,6 +83,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     connect(&m_pipeline, &Pipeline::recordingStopped, this, [this](const QString &wavPath, int durationMs) {
         m_elapsedTimer.stop();
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
+        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+            Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                   QStringLiteral("transcribing"));
         if (m_config.notifyOnEvents)
             m_pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
         m_lastRunWasPaste = m_config.autoPaste;
@@ -133,6 +142,10 @@ bool Backend::startIpcServer() {
 
 QString Backend::activeModeName() const {
     return Store::findMode(m_config, m_config.activeModeId).name;
+}
+
+bool Backend::openaiKeyFromEnv() const {
+    return !qEnvironmentVariable("OPENAI_API_KEY").trimmed().isEmpty();
 }
 
 QVariantList Backend::modes() const {
@@ -204,6 +217,9 @@ void Backend::cancelOperation() {
         QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
     }
+    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               QStringLiteral("hide"));
     setStatus(false, false, QStringLiteral("idle"));
 }
 
@@ -303,8 +319,8 @@ void Backend::setLanguage(const QString &language) {
 }
 
 void Backend::setTranscriptionBackend(const QString &backend) {
-    if (backend != QLatin1String("agy") && backend != QLatin1String("superwhisper")
-        && backend != QLatin1String("custom"))
+    if (backend != QLatin1String("openai") && backend != QLatin1String("agy")
+        && backend != QLatin1String("superwhisper") && backend != QLatin1String("custom"))
         return;
     if (m_config.transcriptionBackend == backend)
         return;
@@ -341,6 +357,33 @@ void Backend::setCodexModel(const QString &model) {
     emit configChanged();
 }
 
+void Backend::setOpenaiApiKey(const QString &key) {
+    const QString cleaned = key.trimmed();
+    if (m_config.openaiApiKey == cleaned)
+        return;
+    m_config.openaiApiKey = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setOpenaiModel(const QString &model) {
+    const QString cleaned = model.trimmed();
+    if (m_config.openaiModel == cleaned)
+        return;
+    m_config.openaiModel = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setOpenaiBaseUrl(const QString &url) {
+    const QString cleaned = url.trimmed();
+    if (m_config.openaiBaseUrl == cleaned)
+        return;
+    m_config.openaiBaseUrl = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
 void Backend::setCustomSttCommand(const QString &command) {
     if (m_config.customSttCommand == command)
         return;
@@ -361,6 +404,14 @@ void Backend::setNotifyOnEvents(bool enabled) {
     if (m_config.notifyOnEvents == enabled)
         return;
     m_config.notifyOnEvents = enabled;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setBorderGlow(bool enabled) {
+    if (m_config.borderGlow == enabled)
+        return;
+    m_config.borderGlow = enabled;
     persistConfig();
     emit configChanged();
 }
@@ -524,6 +575,9 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
     }
+    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               QStringLiteral("hide"));
 
     if (result.ok) {
         HistoryEntry entry;

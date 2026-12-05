@@ -4,9 +4,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHttpMultiPart>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkRequest>
 #include <QSaveFile>
+#include <QUrl>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
@@ -257,6 +260,69 @@ void Pipeline::startStage1() {
     const QString backend = m_job->transcriptionBackend;
     const bool twoStage = (m_job->postProcessBackend != QLatin1String("none"));
 
+    if (backend == QLatin1String("openai")) {
+        QString apiKey = m_job->config.openaiApiKey.trimmed();
+        if (apiKey.isEmpty())
+            apiKey = qEnvironmentVariable("OPENAI_API_KEY").trimmed();
+        if (apiKey.isEmpty()) {
+            failJob(QStringLiteral("OpenAI API key is not configured. Add it in Settings or set OPENAI_API_KEY."));
+            return;
+        }
+
+        const QFileInfo wavInfo(m_job->wavPath);
+        const bool shouldCompress = wavInfo.fileName().endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)
+                                    && wavInfo.size() > kCompressMinWavBytes
+                                    && !m_tools.ffmpeg.isEmpty();
+        if (shouldCompress) {
+            const QString outDir = !m_tools.workerSocketPath.isEmpty()
+                                       ? QFileInfo(m_tools.workerSocketPath).absolutePath()
+                                       : wavInfo.absolutePath();
+            QDir().mkpath(outDir);
+            const QString mp3Path = outDir + QStringLiteral("/vox-oai-")
+                                    + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".mp3");
+            m_job->compressedAudioPath = mp3Path;
+
+            auto *ff = new QProcess(this);
+            m_activeProcess = ff;
+            connect(ff, &QProcess::errorOccurred, this, [this, ff, apiKey, twoStage](QProcess::ProcessError) {
+                if (ff != m_activeProcess)
+                    return;
+                m_activeProcess = nullptr;
+                ff->deleteLater();
+                if (m_job)
+                    runStage1OpenAi(m_job->wavPath, apiKey, twoStage);
+            });
+            connect(ff, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                    [this, ff, mp3Path, apiKey, twoStage](int exitCode, QProcess::ExitStatus exitStatus) {
+                        if (ff != m_activeProcess) {
+                            ff->deleteLater();
+                            return;
+                        }
+                        m_activeProcess = nullptr;
+                        ff->deleteLater();
+                        if (!m_job)
+                            return;
+                        const QFileInfo mp3Info(mp3Path);
+                        if (exitStatus == QProcess::NormalExit && exitCode == 0 && mp3Info.exists()
+                            && mp3Info.size() > 0) {
+                            runStage1OpenAi(mp3Path, apiKey, twoStage);
+                        } else {
+                            QFile::remove(mp3Path);
+                            m_job->compressedAudioPath.clear();
+                            runStage1OpenAi(m_job->wavPath, apiKey, twoStage);
+                        }
+                    });
+            ff->start(m_tools.ffmpeg,
+                      {QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+                       QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libmp3lame"),
+                       QStringLiteral("-b:a"), QStringLiteral("32k"), QStringLiteral("-ac"), QStringLiteral("1"),
+                       QStringLiteral("-ar"), QStringLiteral("16000"), mp3Path});
+            return;
+        }
+        runStage1OpenAi(m_job->wavPath, apiKey, twoStage);
+        return;
+    }
+
     if (backend == QLatin1String("agy")) {
         const QFileInfo wavInfo(m_job->wavPath);
         const bool shouldCompress = wavInfo.fileName().endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)
@@ -407,6 +473,105 @@ void Pipeline::runStage1Agy(const QString &audioPath, bool twoStage) {
             failJob(QStringLiteral("No speech detected in recording."));
             return;
         }
+        m_job->rawText = text;
+        if (twoStage)
+            startStage2();
+        else
+            finishWithText(text);
+    });
+}
+
+void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, bool twoStage) {
+    if (!m_job)
+        return;
+
+    QFile audioFile(audioPath);
+    if (!audioFile.open(QIODevice::ReadOnly)) {
+        failJob(QStringLiteral("Failed to read audio file: ") + audioFile.errorString());
+        return;
+    }
+    const QByteArray audioBytes = audioFile.readAll();
+    audioFile.close();
+
+    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    auto addField = [multiPart](const QString &name, const QByteArray &value) {
+        QHttpPart part;
+        part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QStringLiteral("form-data; name=\"%1\"").arg(name));
+        part.setBody(value);
+        multiPart->append(part);
+    };
+
+    const QString model = m_job->config.openaiModel.trimmed().isEmpty()
+                              ? QStringLiteral("gpt-4o-mini-transcribe")
+                              : m_job->config.openaiModel.trimmed();
+    addField(QStringLiteral("model"), model.toUtf8());
+    addField(QStringLiteral("response_format"), QByteArrayLiteral("json"));
+
+    if (m_job->language == QLatin1String("en") || m_job->language == QLatin1String("sv"))
+        addField(QStringLiteral("language"), m_job->language.toUtf8());
+
+    QStringList hints = m_job->config.vocabularyTerms;
+    for (const ReplacementRule &rule : m_job->config.replacements) {
+        if (!rule.to.isEmpty() && !hints.contains(rule.to))
+            hints.append(rule.to);
+    }
+    if (!hints.isEmpty())
+        addField(QStringLiteral("prompt"), hints.join(QStringLiteral(", ")).toUtf8());
+
+    const bool isMp3 = audioPath.endsWith(QStringLiteral(".mp3"), Qt::CaseInsensitive);
+    QHttpPart filePart;
+    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       isMp3 ? QStringLiteral("form-data; name=\"file\"; filename=\"audio.mp3\"")
+                             : QStringLiteral("form-data; name=\"file\"; filename=\"audio.wav\""));
+    filePart.setHeader(QNetworkRequest::ContentTypeHeader,
+                       isMp3 ? QStringLiteral("audio/mpeg") : QStringLiteral("audio/wav"));
+    filePart.setBody(audioBytes);
+    multiPart->append(filePart);
+
+    const QString baseUrl = m_job->config.openaiBaseUrl.trimmed().isEmpty()
+                                ? QStringLiteral("https://api.openai.com/v1/audio/transcriptions")
+                                : m_job->config.openaiBaseUrl.trimmed();
+    QNetworkRequest request{QUrl(baseUrl)};
+    request.setRawHeader("Authorization", QByteArrayLiteral("Bearer ") + apiKey.toUtf8());
+    request.setTransferTimeout(60000);
+
+    QNetworkReply *reply = m_nam.post(request, multiPart);
+    multiPart->setParent(reply);
+    m_activeReply = reply;
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, twoStage]() {
+        if (reply != m_activeReply) {
+            reply->deleteLater();
+            return;
+        }
+        m_activeReply.clear();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString netErrStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        reply->deleteLater();
+
+        if (!m_job)
+            return;
+
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        const QJsonObject obj = doc.object();
+
+        if (netErr != QNetworkReply::NoError || httpStatus >= 400) {
+            QString msg = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+            if (msg.isEmpty())
+                msg = netErrStr;
+            failJob(QStringLiteral("OpenAI transcription failed: ") + msg);
+            return;
+        }
+
+        const QString text = cleanModelOutput(obj.value(QStringLiteral("text")).toString());
+        if (text.isEmpty()) {
+            failJob(QStringLiteral("No speech detected in recording."));
+            return;
+        }
+
         m_job->rawText = text;
         if (twoStage)
             startStage2();
@@ -737,6 +902,13 @@ void Pipeline::failJob(const QString &error) {
 }
 
 void Pipeline::cleanupActiveProcess() {
+    if (m_activeReply) {
+        QNetworkReply *reply = m_activeReply;
+        m_activeReply.clear();
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
+    }
     if (m_activeSocket) {
         QLocalSocket *sock = m_activeSocket;
         m_activeSocket.clear();
@@ -843,6 +1015,25 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
         return;
     }
     QProcess::startDetached(voxBin, {QStringLiteral("worker")});
+}
+
+void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
+                            const QString &state) {
+    if (!config.borderGlow && state != QLatin1String("hide"))
+        return;
+
+    QLocalSocket sock;
+    sock.connectToServer(store.glowSocketPath());
+    if (sock.waitForConnected(40)) {
+        sock.write(state.toUtf8() + "\n");
+        sock.flush();
+        sock.waitForBytesWritten(40);
+        sock.disconnectFromServer();
+        return;
+    }
+
+    if (state != QLatin1String("hide") && !voxBin.isEmpty())
+        QProcess::startDetached(voxBin, {QStringLiteral("glow"), QStringLiteral("--phase"), state});
 }
 
 RecordingState Pipeline::readRecordingState(const QString &statePath) {

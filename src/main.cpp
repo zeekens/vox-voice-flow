@@ -12,10 +12,14 @@
 
 #include "backend.h"
 #include "cli.h"
+#include "glow.h"
 #include "theme.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("glow"))
+        return runGlowOverlay(argc, argv);
+
     if (isCliInvocation(argc, argv))
         return runCli(argc, argv);
 

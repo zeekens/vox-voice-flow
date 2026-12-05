@@ -4,6 +4,8 @@
 
 #include <QEventLoopLocker>
 #include <QLocalSocket>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
@@ -73,8 +75,10 @@ public:
     void deliverText(const QString &text, bool autoPaste, std::function<void()> onDone = {});
     void sendNotification(const QString &title, const QString &body, int timeoutMs = 3000) const;
 
-    // Warm worker and detached CLI recording helpers.
+    // Warm worker, border glow, and detached CLI recording helpers.
     static void ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin);
+    static void setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
+                             const QString &state);
     static RecordingState readRecordingState(const QString &statePath);
     static bool writeRecordingState(const QString &statePath, const RecordingState &state, QString *error = nullptr);
     static void clearRecordingState(const QString &statePath);
@@ -122,6 +126,7 @@ private:
 
     void startStage1();
     void runStage1Agy(const QString &audioPath, bool twoStage);
+    void runStage1OpenAi(const QString &audioPath, const QString &apiKey, bool twoStage);
     void startStage2();
     void runAgyViaWorkerOrDirect(const QString &prompt, const QString &audioPath,
                                  std::function<void(bool ok, const QString &text, const QString &error)> onDone);
@@ -140,6 +145,8 @@ private:
     QProcess *m_recordProcess = nullptr;
     QProcess *m_activeProcess = nullptr;
     QPointer<QLocalSocket> m_activeSocket;
+    QNetworkAccessManager m_nam;
+    QPointer<QNetworkReply> m_activeReply;
     std::unique_ptr<Job> m_job;
     std::unique_ptr<QEventLoopLocker> m_locker;
 };

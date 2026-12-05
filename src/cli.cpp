@@ -43,7 +43,9 @@ void printHelp() {
         << "  vox process <text|-> [options]   Process text with a prompt mode\n"
         << "  vox modes [--json]               List available modes\n"
         << "  vox history [--limit N] [--json] Show recent dictation history\n"
-        << "  vox worker                       Run persistent warm agy worker\n\n"
+        << "  vox set <key> <value> [--json]   Update config (stt, post, language, mode, openai-key, ...)\n"
+        << "  vox worker                       Run persistent warm agy worker\n"
+        << "  vox glow [--phase state]         Show cyberpunk border glow overlay\n\n"
         << "Options:\n"
         << "  --mode ID                        Override prompt mode id\n"
         << "  --backend agy|codex|none         Override post-process backend (for process)\n"
@@ -205,6 +207,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     ToolPaths tools;
     tools.workerSocketPath = store.workerSocketPath();
     Pipeline pipeline(tools);
+    Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("transcribing"));
     if (config.notifyOnEvents)
         pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
 
@@ -218,6 +221,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     pipeline.runAudioPipeline(state.wavPath, config, opts.modeId, opts.language, doPaste, durationMs);
     app.exec();
     QFile::remove(state.wavPath);
+    Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
 
     if (!captured.ok) {
         if (config.notifyOnEvents)
@@ -299,6 +303,8 @@ int runCli(int argc, char *argv[]) {
         const bool recAlive = rec.valid() && Pipeline::isProcessAlive(rec.pid);
         const bool guiRunning = isIpcListening(store.socketPath());
         const bool workerRunning = isIpcListening(store.workerSocketPath());
+        const bool openaiKeyConfigured = !config.openaiApiKey.trimmed().isEmpty()
+                                         || !qEnvironmentVariable("OPENAI_API_KEY").trimmed().isEmpty();
         const QList<HistoryEntry> hist = store.loadHistory();
         if (opts.json) {
             QJsonObject obj;
@@ -311,6 +317,9 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("language"), config.language);
             obj.insert(QStringLiteral("transcriptionBackend"), config.transcriptionBackend);
             obj.insert(QStringLiteral("postProcessBackend"), config.postProcessBackend);
+            obj.insert(QStringLiteral("openaiModel"), config.openaiModel);
+            obj.insert(QStringLiteral("openaiKeyConfigured"), openaiKeyConfigured);
+            obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
             obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
             obj.insert(QStringLiteral("historyCount"), static_cast<int>(hist.size()));
             printJson(obj);
@@ -322,8 +331,82 @@ int runCli(int argc, char *argv[]) {
                 << "Mode: " << Store::findMode(config, config.activeModeId).name << " (" << config.activeModeId
                 << ")\n"
                 << "Language: " << config.language << "\n"
-                << "Backends: " << config.transcriptionBackend << " -> " << config.postProcessBackend << "\n";
+                << "Backends: " << config.transcriptionBackend << " -> " << config.postProcessBackend << "\n"
+                << "OpenAI key: " << (openaiKeyConfigured ? "configured" : "not set") << "\n"
+                << "Border glow: " << (config.borderGlow ? "on" : "off") << "\n";
         }
+        return 0;
+    }
+
+    if (opts.command == QLatin1String("set")) {
+        const QStringList cliArgs = app.arguments();
+        QStringList rawPos;
+        for (int i = 2; i < cliArgs.size(); ++i) {
+            const QString &a = cliArgs.at(i);
+            if (a != QLatin1String("--json"))
+                rawPos << a;
+        }
+        if (rawPos.size() < 2) {
+            const QString err = QStringLiteral(
+                "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|agy-model|codex-model|glow|auto-paste> <value>");
+            if (opts.json)
+                printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+            else
+                QTextStream(stderr) << err << "\n";
+            return 1;
+        }
+        const QString key = rawPos[0];
+        const QString val = rawPos.mid(1).join(QLatin1Char(' '));
+        AppConfig updated = config;
+        if (key == QLatin1String("stt")) {
+            if (val != QLatin1String("openai") && val != QLatin1String("agy")
+                && val != QLatin1String("superwhisper") && val != QLatin1String("custom")) {
+                QTextStream(stderr) << "Invalid stt backend: " << val << "\n";
+                return 1;
+            }
+            updated.transcriptionBackend = val;
+        } else if (key == QLatin1String("post")) {
+            if (val != QLatin1String("none") && val != QLatin1String("agy") && val != QLatin1String("codex")) {
+                QTextStream(stderr) << "Invalid post backend: " << val << "\n";
+                return 1;
+            }
+            updated.postProcessBackend = val;
+        } else if (key == QLatin1String("language")) {
+            if (val != QLatin1String("auto") && val != QLatin1String("en") && val != QLatin1String("sv")) {
+                QTextStream(stderr) << "Invalid language: " << val << "\n";
+                return 1;
+            }
+            updated.language = val;
+        } else if (key == QLatin1String("mode")) {
+            updated.activeModeId = Store::findMode(updated, val).id;
+        } else if (key == QLatin1String("openai-key")) {
+            updated.openaiApiKey = val.trimmed();
+        } else if (key == QLatin1String("openai-model")) {
+            updated.openaiModel = val.trimmed();
+        } else if (key == QLatin1String("openai-url")) {
+            updated.openaiBaseUrl = val.trimmed();
+        } else if (key == QLatin1String("agy-model")) {
+            updated.agyModel = val.trimmed();
+        } else if (key == QLatin1String("codex-model")) {
+            updated.codexModel = val.trimmed();
+        } else if (key == QLatin1String("glow")) {
+            updated.borderGlow = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
+        } else if (key == QLatin1String("auto-paste")) {
+            updated.autoPaste = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
+        } else {
+            QTextStream(stderr) << "Unknown setting key: " << key << "\n";
+            return 1;
+        }
+
+        QString saveErr;
+        if (!store.saveConfig(updated, &saveErr)) {
+            QTextStream(stderr) << saveErr << "\n";
+            return 1;
+        }
+        if (opts.json)
+            printJson({{QStringLiteral("ok"), true}, {QStringLiteral("key"), key}});
+        else
+            QTextStream(stdout) << "Updated " << key << ".\n";
         return 0;
     }
 
@@ -402,6 +485,7 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << startErr << "\n";
             return 1;
         }
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("listening"));
         Pipeline::ensureWarmWorker(store, config, QCoreApplication::applicationFilePath());
         if (config.notifyOnEvents) {
             Pipeline notifier;
@@ -444,6 +528,7 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << startErr << "\n";
             return 1;
         }
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("listening"));
         Pipeline::ensureWarmWorker(store, config, QCoreApplication::applicationFilePath());
         if (config.notifyOnEvents) {
             Pipeline notifier;
@@ -494,6 +579,7 @@ int runCli(int argc, char *argv[]) {
         if (!rec.wavPath.isEmpty())
             QFile::remove(rec.wavPath);
         Pipeline::clearRecordingState(store.recordingStatePath());
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
         if (config.notifyOnEvents) {
             Pipeline notifier;
             notifier.sendNotification(QStringLiteral("Vox"), QStringLiteral("Cancelled"), 3000);

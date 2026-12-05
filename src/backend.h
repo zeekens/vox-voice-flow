@@ -27,9 +27,14 @@ class Backend : public QObject {
     Q_PROPERTY(QString postProcessBackend READ postProcessBackend NOTIFY configChanged)
     Q_PROPERTY(QString agyModel READ agyModel NOTIFY configChanged)
     Q_PROPERTY(QString codexModel READ codexModel NOTIFY configChanged)
+    Q_PROPERTY(QString openaiApiKey READ openaiApiKey NOTIFY configChanged)
+    Q_PROPERTY(QString openaiModel READ openaiModel NOTIFY configChanged)
+    Q_PROPERTY(QString openaiBaseUrl READ openaiBaseUrl NOTIFY configChanged)
+    Q_PROPERTY(bool openaiKeyFromEnv READ openaiKeyFromEnv CONSTANT)
     Q_PROPERTY(QString customSttCommand READ customSttCommand NOTIFY configChanged)
     Q_PROPERTY(bool autoPaste READ autoPaste NOTIFY configChanged)
     Q_PROPERTY(bool notifyOnEvents READ notifyOnEvents NOTIFY configChanged)
+    Q_PROPERTY(bool borderGlow READ borderGlow NOTIFY configChanged)
 
     Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
@@ -62,9 +67,14 @@ public:
     QString postProcessBackend() const { return m_config.postProcessBackend; }
     QString agyModel() const { return m_config.agyModel; }
     QString codexModel() const { return m_config.codexModel; }
+    QString openaiApiKey() const { return m_config.openaiApiKey; }
+    QString openaiModel() const { return m_config.openaiModel; }
+    QString openaiBaseUrl() const { return m_config.openaiBaseUrl; }
+    bool openaiKeyFromEnv() const;
     QString customSttCommand() const { return m_config.customSttCommand; }
     bool autoPaste() const { return m_config.autoPaste; }
     bool notifyOnEvents() const { return m_config.notifyOnEvents; }
+    bool borderGlow() const { return m_config.borderGlow; }
 
     QVariantList modes() const;
     QVariantList history() const;
@@ -90,9 +100,13 @@ public:
     Q_INVOKABLE void setPostProcessBackend(const QString &backend);
     Q_INVOKABLE void setAgyModel(const QString &model);
     Q_INVOKABLE void setCodexModel(const QString &model);
+    Q_INVOKABLE void setOpenaiApiKey(const QString &key);
+    Q_INVOKABLE void setOpenaiModel(const QString &model);
+    Q_INVOKABLE void setOpenaiBaseUrl(const QString &url);
     Q_INVOKABLE void setCustomSttCommand(const QString &command);
     Q_INVOKABLE void setAutoPaste(bool enabled);
     Q_INVOKABLE void setNotifyOnEvents(bool enabled);
+    Q_INVOKABLE void setBorderGlow(bool enabled);
 
     Q_INVOKABLE void addVocabularyTerm(const QString &term);
     Q_INVOKABLE void removeVocabularyTerm(const QString &term);

@@ -150,7 +150,7 @@ AppConfig Store::loadConfig() const {
     const QJsonObject obj = doc.object();
     config.transcriptionBackend = sanitizeBackend(
         obj.value(QStringLiteral("transcriptionBackend")).toString(config.transcriptionBackend),
-        {QStringLiteral("agy"), QStringLiteral("superwhisper"), QStringLiteral("custom")},
+        {QStringLiteral("openai"), QStringLiteral("agy"), QStringLiteral("superwhisper"), QStringLiteral("custom")},
         QStringLiteral("agy"));
     config.postProcessBackend = sanitizeBackend(
         obj.value(QStringLiteral("postProcessBackend")).toString(config.postProcessBackend),
@@ -160,6 +160,18 @@ AppConfig Store::loadConfig() const {
         config.agyModel = obj.value(QStringLiteral("agyModel")).toString().trimmed();
     if (obj.contains(QStringLiteral("codexModel")))
         config.codexModel = obj.value(QStringLiteral("codexModel")).toString().trimmed();
+    if (obj.contains(QStringLiteral("openaiApiKey")))
+        config.openaiApiKey = obj.value(QStringLiteral("openaiApiKey")).toString().trimmed();
+    if (obj.contains(QStringLiteral("openaiModel"))) {
+        const QString m = obj.value(QStringLiteral("openaiModel")).toString().trimmed();
+        if (!m.isEmpty())
+            config.openaiModel = m;
+    }
+    if (obj.contains(QStringLiteral("openaiBaseUrl"))) {
+        const QString u = obj.value(QStringLiteral("openaiBaseUrl")).toString().trimmed();
+        if (!u.isEmpty())
+            config.openaiBaseUrl = u;
+    }
     if (obj.contains(QStringLiteral("customSttCommand")))
         config.customSttCommand = obj.value(QStringLiteral("customSttCommand")).toString();
     config.language = sanitizeBackend(
@@ -172,6 +184,8 @@ AppConfig Store::loadConfig() const {
         config.autoPaste = obj.value(QStringLiteral("autoPaste")).toBool(true);
     if (obj.contains(QStringLiteral("notifyOnEvents")))
         config.notifyOnEvents = obj.value(QStringLiteral("notifyOnEvents")).toBool(true);
+    if (obj.contains(QStringLiteral("borderGlow")))
+        config.borderGlow = obj.value(QStringLiteral("borderGlow")).toBool(true);
 
     if (obj.value(QStringLiteral("modes")).isArray()) {
         QList<Mode> loadedModes;
@@ -226,11 +240,15 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("postProcessBackend"), config.postProcessBackend);
     obj.insert(QStringLiteral("agyModel"), config.agyModel);
     obj.insert(QStringLiteral("codexModel"), config.codexModel);
+    obj.insert(QStringLiteral("openaiApiKey"), config.openaiApiKey);
+    obj.insert(QStringLiteral("openaiModel"), config.openaiModel);
+    obj.insert(QStringLiteral("openaiBaseUrl"), config.openaiBaseUrl);
     obj.insert(QStringLiteral("customSttCommand"), config.customSttCommand);
     obj.insert(QStringLiteral("language"), config.language);
     obj.insert(QStringLiteral("activeModeId"), config.activeModeId);
     obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
     obj.insert(QStringLiteral("notifyOnEvents"), config.notifyOnEvents);
+    obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
 
     QJsonArray modesArray;
     for (const Mode &mode : config.modes) {
@@ -258,7 +276,11 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     }
     obj.insert(QStringLiteral("replacements"), replacementsArray);
 
-    return writeJsonAtomic(configPath(), QJsonDocument(obj).toJson(QJsonDocument::Indented), error);
+    if (!writeJsonAtomic(configPath(), QJsonDocument(obj).toJson(QJsonDocument::Indented), error))
+        return false;
+    if (!config.openaiApiKey.trimmed().isEmpty())
+        QFile::setPermissions(configPath(), QFile::ReadOwner | QFile::WriteOwner);
+    return true;
 }
 
 QList<HistoryEntry> Store::loadHistory() const {
