@@ -27,7 +27,8 @@ vox history --limit 10  # Print recent history entries
 
 | Shortcut | Action |
 |---|---|
-| `Super+Shift+V` | Global Hyprland dictation toggle |
+| `Right Option` (hold) | Global push-to-talk dictation (via Omarchy dictation) |
+| `Alt+Space` / `Ctrl+Alt+Space` | Global Hyprland dictation toggle |
 | `Super+Alt+V` | Open or focus Vox window |
 | `Space` / `Ctrl+R` | Start or stop dictation in window |
 | `Escape` | Cancel active recording or job |
