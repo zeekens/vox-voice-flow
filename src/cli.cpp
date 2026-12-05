@@ -217,7 +217,10 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     if (!wavInfo.exists() || wavInfo.size() <= 44) {
         QFile::remove(state.wavPath);
         const QString err = stopErr.isEmpty() ? QStringLiteral("No audio was recorded.") : stopErr;
-        if (config.notifyOnEvents) {
+        if (config.borderGlow) {
+            Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("error"),
+                                   Store::findMode(config, config.activeModeId).name, err, 0, 4500);
+        } else if (config.notifyOnEvents) {
             Pipeline notifier;
             notifier.sendNotification(QStringLiteral("Vox"), err, 6000);
         }
@@ -247,11 +250,16 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     pipeline.runAudioPipeline(state.wavPath, config, opts.modeId, opts.language, doPaste, durationMs);
     app.exec();
     QFile::remove(state.wavPath);
-    Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
 
     if (!captured.ok) {
-        if (config.notifyOnEvents)
-            pipeline.sendNotification(QStringLiteral("Vox"), captured.error, 6000);
+        if (config.borderGlow) {
+            Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(),
+                                   QStringLiteral("error"), activeModeName, captured.error, 0, 4500);
+        } else {
+            Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
+            if (config.notifyOnEvents)
+                pipeline.sendNotification(QStringLiteral("Vox"), captured.error, 6000);
+        }
         if (opts.json)
             printJson(resultToJson(captured));
         else
@@ -274,11 +282,16 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     store.appendHistory(entry);
     store.recordUsage(captured.usages);
 
-    if (config.notifyOnEvents) {
-        QString preview = captured.finalText.simplified();
-        if (preview.size() > 90)
-            preview = preview.left(87) + QStringLiteral("...");
-        pipeline.sendNotification(QStringLiteral("Vox"), preview, 3000);
+    if (config.borderGlow) {
+        const QString preview = Pipeline::compactPreview(captured.finalText, 130);
+        const qint64 tokens = Pipeline::sumUsageTokens(captured.usages);
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("done"),
+                               captured.modeName, preview, tokens, 2800);
+    } else {
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
+        if (config.notifyOnEvents) {
+            pipeline.sendNotification(QStringLiteral("Vox"), Pipeline::compactPreview(captured.finalText, 90), 3000);
+        }
     }
 
     if (opts.json)
@@ -348,6 +361,7 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("openaiModel"), config.openaiModel);
             obj.insert(QStringLiteral("openaiKeyConfigured"), openaiKeyConfigured);
             obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
+            obj.insert(QStringLiteral("glowIntensity"), config.glowIntensity);
             obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
             obj.insert(QStringLiteral("historyCount"), static_cast<int>(hist.size()));
             printJson(obj);
@@ -361,7 +375,8 @@ int runCli(int argc, char *argv[]) {
                 << "Language: " << config.language << "\n"
                 << "Backends: " << config.transcriptionBackend << " -> " << config.postProcessBackend << "\n"
                 << "OpenAI key: " << (openaiKeyConfigured ? "configured" : "not set") << "\n"
-                << "Border glow: " << (config.borderGlow ? "on" : "off") << "\n";
+                << "Border glow: " << (config.borderGlow ? "on" : "off") << " ("
+                << qRound(config.glowIntensity * 100.0) << "%)\n";
         }
         return 0;
     }
@@ -376,7 +391,7 @@ int runCli(int argc, char *argv[]) {
         }
         if (rawPos.size() < 2) {
             const QString err = QStringLiteral(
-                "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|agy-model|codex-model|glow|auto-paste> <value>");
+                "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|agy-model|codex-model|glow|glow-intensity|auto-paste> <value>");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
             else
@@ -419,6 +434,16 @@ int runCli(int argc, char *argv[]) {
             updated.codexModel = val.trimmed();
         } else if (key == QLatin1String("glow")) {
             updated.borderGlow = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
+        } else if (key == QLatin1String("glow-intensity")) {
+            bool ok = false;
+            double parsed = val.trimmed().remove(QLatin1Char('%')).toDouble(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid glow-intensity: " << val << "\n";
+                return 1;
+            }
+            if (parsed > 1.0)
+                parsed /= 100.0;
+            updated.glowIntensity = qBound(0.10, parsed, 1.00);
         } else if (key == QLatin1String("auto-paste")) {
             updated.autoPaste = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
         } else {
@@ -743,7 +768,7 @@ int runCli(int argc, char *argv[]) {
             QFile::remove(rec.wavPath);
         Pipeline::clearRecordingState(store.recordingStatePath());
         Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
-        if (config.notifyOnEvents) {
+        if (config.notifyOnEvents && !config.borderGlow) {
             Pipeline notifier;
             notifier.sendNotification(QStringLiteral("Vox"), QStringLiteral("Cancelled"), 3000);
         }

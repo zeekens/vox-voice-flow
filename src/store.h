@@ -70,6 +70,7 @@ struct AppConfig {
     bool autoPaste = true;
     bool notifyOnEvents = true;
     bool borderGlow = true;
+    double glowIntensity = 0.75;
     QList<Mode> modes;
     QStringList vocabularyTerms;
     QList<ReplacementRule> replacements;

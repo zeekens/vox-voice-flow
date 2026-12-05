@@ -188,6 +188,8 @@ AppConfig Store::loadConfig() const {
         config.notifyOnEvents = obj.value(QStringLiteral("notifyOnEvents")).toBool(true);
     if (obj.contains(QStringLiteral("borderGlow")))
         config.borderGlow = obj.value(QStringLiteral("borderGlow")).toBool(true);
+    if (obj.contains(QStringLiteral("glowIntensity")))
+        config.glowIntensity = qBound(0.10, obj.value(QStringLiteral("glowIntensity")).toDouble(0.75), 1.00);
 
     if (obj.value(QStringLiteral("modes")).isArray()) {
         QList<Mode> loadedModes;
@@ -251,6 +253,7 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
     obj.insert(QStringLiteral("notifyOnEvents"), config.notifyOnEvents);
     obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
+    obj.insert(QStringLiteral("glowIntensity"), qBound(0.10, config.glowIntensity, 1.00));
 
     QJsonArray modesArray;
     for (const Mode &mode : config.modes) {

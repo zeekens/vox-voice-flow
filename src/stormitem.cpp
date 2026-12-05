@@ -33,6 +33,10 @@ uniform float u_dpr;
 uniform float u_time;
 uniform float u_phase;
 uniform float u_intensity;
+uniform float u_lightningStrength;
+uniform float u_cloudExpand;
+uniform float u_borderEnergy;
+uniform float u_errorMix;
 uniform float u_previewBackdrop;
 
 // Rotated 2D quintic gradient noise + FBM (no axis-aligned grid artifacts or sine loops).
@@ -123,28 +127,32 @@ void main() {
     // Flip Y so px.y == 0 is the TOP edge of the screen and px.x == width * 0.5 is top center.
     vec2 px = vec2(v_uv.x, 1.0 - v_uv.y) * logicalSize;
 
-    // 1. Unified SDF: generous rounded aperture fused smoothly into the top cumulonimbus cloud.
+    // 1. Unified SDF: rounded screen aperture fused into a top storm cloud hanging well below the 32px Mac notch.
     float inset = 22.0;
     float cornerR = min(98.0, min(logicalSize.x, logicalSize.y) * 0.18);
     float dAperture = -sdRoundedBox(px - logicalSize * 0.5, max(logicalSize * 0.5 - vec2(inset), vec2(24.0)), cornerR);
 
-    // Outer screen margin distance (always >= 0 inside screen; used to feather outer edge cleanly).
     float edgeDist = min(min(px.x, logicalSize.x - px.x), min(px.y, logicalSize.y - px.y));
     float outerFeather = smoothstep(0.0, 14.0, edgeDist);
 
     vec2 cp = vec2(px.x - logicalSize.x * 0.5, px.y);
-    float dCloud = sdEllipsePx(cp, vec2(0.0, 26.0), vec2(158.0, 56.0));
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-120.0, 16.0), vec2(104.0, 46.0)), 38.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(120.0, 16.0), vec2(104.0, 46.0)), 38.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-208.0, 4.0), vec2(74.0, 34.0)), 32.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(208.0, 4.0), vec2(74.0, 34.0)), 32.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-58.0, 40.0), vec2(84.0, 42.0)), 32.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(62.0, 38.0), vec2(88.0, 44.0)), 32.0);
+    float cw = mix(1.0, 1.50, u_cloudExpand);
+    float ch = mix(0.0, 22.0, u_cloudExpand);
 
-    float dBase = smin(dAperture, dCloud, 56.0);
+    // Upper bridge lobes pour seamlessly out from behind the top notch/bar down into the main cloud belly.
+    float dCloud = sdEllipsePx(cp, vec2(0.0, 22.0), vec2(175.0 * cw, 44.0));
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(0.0, 62.0 + ch * 0.65), vec2(178.0 * cw, 48.0 + ch * 0.45)), 40.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-130.0 * cw, 50.0 + ch * 0.4), vec2(118.0 * cw, 44.0 + ch * 0.35)), 38.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(130.0 * cw, 50.0 + ch * 0.4), vec2(118.0 * cw, 44.0 + ch * 0.35)), 38.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-225.0 * cw, 16.0), vec2(88.0 * cw, 38.0)), 34.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(225.0 * cw, 16.0), vec2(88.0 * cw, 38.0)), 34.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-68.0 * cw, 74.0 + ch), vec2(96.0 * cw, 42.0 + ch * 0.3)), 34.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(68.0 * cw, 74.0 + ch), vec2(96.0 * cw, 42.0 + ch * 0.3)), 34.0);
 
-    // Fast interior early-out (>85% of inner workspace stays crisp and zero-cost).
-    if (dBase > 155.0 && u_previewBackdrop < 0.5) {
+    float dBase = smin(dAperture, dCloud, 52.0);
+
+    // Fast interior early-out (>82% of inner workspace stays crisp and zero-cost).
+    if (dBase > 165.0 && u_previewBackdrop < 0.5) {
         fragColor = vec4(0.0);
         return;
     }
@@ -152,43 +160,52 @@ void main() {
     float speed = mix(0.85, 1.65, u_phase);
     float t = u_time * speed;
     vec2 q = px * 0.0042;
+    float boltPower = clamp(u_lightningStrength, 0.05, 1.2) * clamp(u_borderEnergy, 0.0, 1.0);
+    float cloudPower = max(0.32, boltPower);
 
-    // 2. Volumetric cumulonimbus storm cloud & soft edge mist.
+    // 2. Volumetric dark cumulonimbus storm cloud & subtle edge mist.
     float cloudNoise = fbm4(px * 0.0115 + vec2(t * 0.07, -t * 0.04));
     float cloudDetail = fbm3(px * 0.026 - vec2(t * 0.11, t * 0.03));
-    float dCloudOrganic = dCloud + cloudNoise * 24.0 + cloudDetail * 8.0;
+    float dCloudOrganic = dCloud + cloudNoise * 22.0 + cloudDetail * 8.0;
 
-    float cloudAlpha = smoothstep(32.0, -24.0, dCloudOrganic) * 0.92;
-    float edgeMist = smoothstep(42.0, -14.0, dBase + cloudNoise * 16.0) * 0.28 * outerFeather;
+    float cloudAlpha = smoothstep(32.0, -22.0, dCloudOrganic) * 0.94;
+    float edgeMist = smoothstep(42.0, -14.0, dBase + cloudNoise * 16.0) * (0.14 + 0.16 * boltPower) * outerFeather;
     float mistAlpha = max(cloudAlpha, edgeMist);
 
-    float topFactor = exp(-pow(cp.x / 270.0, 2.0)) * smoothstep(140.0, -10.0, px.y);
+    float topFactor = exp(-pow(cp.x / (290.0 * cw), 2.0)) * smoothstep(200.0, -10.0, px.y);
     float billowShade = clamp(0.5 + 0.5 * cloudNoise, 0.0, 1.0);
     float puffSculpt = smoothstep(0.25, 0.85, clamp(0.5 + 0.5 * (cloudNoise * 0.7 + cloudDetail * 0.4), 0.0, 1.0));
 
     // Internal backlit sheet-lightning pulses churning inside thundercloud puffs.
     float flashA = pow(clamp(0.5 + 0.5 * fbm3(vec2(t * 0.45 + 1.3, px.x * 0.0055)), 0.0, 1.0), 3.6);
     float flashB = pow(clamp(0.5 + 0.5 * fbm3(vec2(-t * 0.36 + 4.7, px.x * 0.005)), 0.0, 1.0), 4.0);
-    float inCloud = smoothstep(26.0, -18.0, dCloudOrganic);
-    float cloudFlash = (flashA * 0.72 + flashB * 0.55) * inCloud;
+    float inCloud = smoothstep(28.0, -16.0, dCloudOrganic);
+    float cloudFlash = (flashA * 0.65 + flashB * 0.50) * inCloud * cloudPower;
 
-    // Luminous lower silver-purple lining hugging the puffy underside of the cloud.
-    float cloudBellyGlow = exp(-pow(dCloudOrganic * 0.055, 2.0)) * (0.28 + 0.42 * flashA);
+    // Luminous lower rim hugging the puffy underside of the cloud.
+    float cloudBellyGlow = exp(-pow(dCloudOrganic * 0.055, 2.0)) * (0.28 + 0.38 * flashA) * max(0.45, boltPower);
 
-    // 3. Saturated cyberpunk purple & electric blue palette (vivid hyper-cyan / violet when transcribing).
+    // 3. Cyberpunk palette: purple/blue -> vivid cyan-violet (transcribing) -> crimson-violet (error).
     vec3 purpleDeep = mix(vec3(0.42, 0.10, 0.86), vec3(0.54, 0.18, 0.96), u_phase);
     vec3 purpleHot = mix(vec3(0.80, 0.34, 1.0), vec3(0.88, 0.48, 1.0), u_phase);
     vec3 blueDeep = mix(vec3(0.08, 0.38, 0.96), vec3(0.00, 0.78, 1.0), u_phase);
     vec3 blueHot = mix(vec3(0.20, 0.74, 1.0), vec3(0.36, 0.94, 1.0), u_phase);
-    vec3 arcCore = vec3(0.95, 0.92, 1.0);
 
-    vec3 cloudBase = mix(vec3(0.052, 0.036, 0.125), vec3(0.145, 0.095, 0.305), puffSculpt);
-    vec3 cloudRim = mix(purpleDeep, blueDeep, clamp(0.45 + 0.35 * billowShade, 0.0, 1.0)) * 0.22;
+    purpleDeep = mix(purpleDeep, vec3(0.88, 0.14, 0.36), u_errorMix);
+    purpleHot = mix(purpleHot, vec3(1.0, 0.42, 0.56), u_errorMix);
+    blueDeep = mix(blueDeep, vec3(0.68, 0.12, 0.78), u_errorMix);
+    blueHot = mix(blueHot, vec3(1.0, 0.56, 0.76), u_errorMix);
+    vec3 arcCore = mix(vec3(0.95, 0.92, 1.0), vec3(1.0, 0.88, 0.92), u_errorMix);
+
+    vec3 cloudDark = mix(vec3(0.048, 0.034, 0.118), vec3(0.11, 0.032, 0.075), u_errorMix);
+    vec3 cloudLit = mix(vec3(0.135, 0.090, 0.285), vec3(0.24, 0.075, 0.16), u_errorMix);
+    vec3 cloudBase = mix(cloudDark, cloudLit, puffSculpt);
+    vec3 cloudRim = mix(purpleDeep, blueDeep, clamp(0.45 + 0.35 * billowShade, 0.0, 1.0)) * (0.20 * max(0.5, cloudPower));
     vec3 cloudColor = (cloudBase + cloudRim * inCloud) * mistAlpha
-                      + purpleDeep * (cloudFlash * 0.52 + cloudBellyGlow * 0.36)
-                      + blueDeep * (flashB * 0.34 * inCloud);
+                      + purpleDeep * (cloudFlash * 0.48 + cloudBellyGlow * 0.36)
+                      + blueDeep * (flashB * 0.30 * inCloud * cloudPower);
 
-    // 4. Organic fractal lightning bolts (distinct thick purple & blue plasma arcs, zero sine loops).
+    // 4. Organic fractal lightning bolts scaled by u_lightningStrength * u_borderEnergy.
     vec2 w1 = vec2(
         fbm4(q * 1.35 + vec2(t * 0.12, -t * 0.08)),
         fbm4(q * 1.35 + vec2(5.2 - t * 0.10, 1.8 + t * 0.11))
@@ -203,27 +220,29 @@ void main() {
     float e2 = fbm6(q * 2.95 + w2 * 1.18 + vec2(-t * 0.17, t * 0.12));
     float dBoltB = abs((dBase - 20.0) / 32.0 + e2 * 1.36);
 
-    // Slow rolling atmospheric surge envelopes so brightness rolls lazily instead of saturating everywhere.
     float surgeNoiseA = fbm3(q * 0.58 + vec2(t * 0.10, -t * 0.06));
     float surgeNoiseB = fbm3(q * 0.62 + vec2(-t * 0.08 + 4.2, t * 0.09 + 6.1));
     float envelopeA = smoothstep(-0.14, 0.34, surgeNoiseA) * 0.85 + 0.12;
     float envelopeB = smoothstep(-0.12, 0.36, surgeNoiseB) * 0.85 + 0.10;
-    float cloudBoost = 1.0 + 0.45 * topFactor;
+    float cloudBoost = 1.0 + 0.40 * topFactor;
 
-    float rimMask = smoothstep(-14.0, 8.0, dBase) * smoothstep(92.0, 14.0, dBase) * mix(outerFeather, 1.0, topFactor * 0.85);
+    // Suppress bright lightning over the inner readable HUD text area inside the cloud.
+    float hudSafe = smoothstep(56.0, 92.0, length(vec2(cp.x * 0.34, max(cp.y - 68.0, 0.0) * 1.15)));
+    float rimMask = smoothstep(-14.0, 8.0, dBase) * smoothstep(92.0, 14.0, dBase)
+                    * mix(outerFeather, 1.0, topFactor * 0.85)
+                    * mix(0.28, 1.0, hudSafe);
 
-    // Rich saturated color in sheath + fuzzy FBM corona; crisp incandescent center spine.
     float aCore = exp(-dBoltA * 24.0);
     float aSheath = exp(-dBoltA * 6.8);
     float aCorona = exp(-dBoltA * 2.4) * (0.55 + 0.45 * billowShade);
-    float energyA = (aSheath * 0.92 + aCorona * 0.46) * rimMask * envelopeA * cloudBoost;
+    float energyA = (aSheath * 0.92 + aCorona * 0.46) * rimMask * envelopeA * cloudBoost * boltPower;
 
     float bCore = exp(-dBoltB * 24.0);
     float bSheath = exp(-dBoltB * 6.6);
     float bCorona = exp(-dBoltB * 2.35) * (0.55 + 0.45 * clamp(0.5 - 0.5 * cloudNoise, 0.0, 1.0));
-    float energyB = (bSheath * 0.88 + bCorona * 0.44) * rimMask * envelopeB * cloudBoost;
+    float energyB = (bSheath * 0.88 + bCorona * 0.44) * rimMask * envelopeB * cloudBoost * boltPower;
 
-    // 5. Organic forked tendrils arcing downward from the storm cloud & active surges.
+    // 5. Organic forked tendrils arcing downward from the storm cloud belly & active surges.
     vec2 wb = vec2(
         fbm4(q * 2.2 + vec2(t * 0.14 + 3.4, -t * 0.12)),
         fbm4(q * 2.2 + vec2(-t * 0.11 + 8.1, t * 0.13 + 2.9))
@@ -231,27 +250,28 @@ void main() {
     float ridge1 = abs(fbm5(q * 4.2 + wb * 1.30 + vec2(t * 0.18, 1.5)));
     float ridge2 = abs(fbm5(q * 4.9 - wb * 1.20 + vec2(6.3, -t * 0.16)));
 
-    float branchZone = smoothstep(4.0, 22.0, dBase) * smoothstep(104.0, 24.0, dBase) * outerFeather;
-    float branchActivity = clamp(max(envelopeA, envelopeB) * 0.65 + topFactor * 0.85, 0.0, 1.25);
+    float branchZone = smoothstep(4.0, 22.0, dBase) * smoothstep(104.0, 24.0, dBase) * outerFeather * mix(0.35, 1.0, hudSafe);
+    float branchActivity = clamp(max(envelopeA, envelopeB) * 0.65 + topFactor * 0.80, 0.0, 1.25) * boltPower;
     float forkA = (exp(-ridge1 * 30.0) * 0.95 + exp(-ridge1 * 9.0) * 0.36) * branchZone * branchActivity;
     float forkB = (exp(-ridge2 * 32.0) * 0.90 + exp(-ridge2 * 9.5) * 0.34) * branchZone * branchActivity;
 
-    // Soft atmospheric purple/blue mist hugging the rounded frame & cloud belly.
     float fuzzyBorderBloom = exp(-pow(max(dBase - 12.0, 0.0) / 38.0, 2.0))
                              * smoothstep(-16.0, 6.0, dBase)
                              * outerFeather
                              * (0.14 + 0.14 * max(envelopeA, envelopeB))
-                             * (0.65 + 0.35 * billowShade);
+                             * (0.65 + 0.35 * billowShade)
+                             * max(0.25, boltPower);
 
     vec3 plasmaLight = vec3(0.0);
     plasmaLight += mix(purpleDeep, purpleHot, clamp(aSheath, 0.0, 1.0)) * energyA;
     plasmaLight += mix(blueDeep, blueHot, clamp(bSheath, 0.0, 1.0)) * energyB;
     plasmaLight += mix(purpleHot, arcCore, clamp(forkA * 0.7, 0.0, 1.0)) * forkA * 0.78;
     plasmaLight += mix(blueHot, arcCore, clamp(forkB * 0.7, 0.0, 1.0)) * forkB * 0.74;
-    plasmaLight += arcCore * clamp(aCore * envelopeA + bCore * envelopeB + (forkA + forkB) * 0.25, 0.0, 1.2) * 0.42 * rimMask;
+    plasmaLight += arcCore * clamp(aCore * envelopeA + bCore * envelopeB + (forkA + forkB) * 0.25, 0.0, 1.2)
+                   * 0.42 * rimMask * boltPower;
     plasmaLight += mix(purpleDeep, blueDeep, clamp(0.5 + 0.5 * surgeNoiseB, 0.0, 1.0)) * fuzzyBorderBloom;
 
-    float coreOverlap = clamp(aCore * bCore * 2.4, 0.0, 1.0) * rimMask * envelopeA * envelopeB;
+    float coreOverlap = clamp(aCore * bCore * 2.4, 0.0, 1.0) * rimMask * envelopeA * envelopeB * boltPower;
     plasmaLight += arcCore * coreOverlap * 0.95;
 
     float plasmaAlpha = clamp(
@@ -293,6 +313,10 @@ public:
         m_elapsedTime = storm->elapsedTime();
         m_phaseMix = storm->phaseMix();
         m_intensity = storm->intensity();
+        m_lightningStrength = storm->lightningStrength();
+        m_cloudExpand = storm->cloudExpand();
+        m_borderEnergy = storm->borderEnergy();
+        m_errorMix = storm->errorMix();
         m_previewBackdrop = storm->previewBackdrop();
         if (QQuickWindow *win = storm->window())
             m_dpr = static_cast<float>(qMax(1.0, win->effectiveDevicePixelRatio()));
@@ -324,6 +348,10 @@ public:
         m_program.setUniformValue("u_time", m_elapsedTime);
         m_program.setUniformValue("u_phase", m_phaseMix);
         m_program.setUniformValue("u_intensity", m_intensity);
+        m_program.setUniformValue("u_lightningStrength", m_lightningStrength);
+        m_program.setUniformValue("u_cloudExpand", m_cloudExpand);
+        m_program.setUniformValue("u_borderEnergy", m_borderEnergy);
+        m_program.setUniformValue("u_errorMix", m_errorMix);
         m_program.setUniformValue("u_previewBackdrop", m_previewBackdrop ? 1.0f : 0.0f);
 
         m_vao.bind();
@@ -386,6 +414,10 @@ private:
     float m_elapsedTime = 0.0f;
     float m_phaseMix = 0.0f;
     float m_intensity = 1.0f;
+    float m_lightningStrength = 0.75f;
+    float m_cloudExpand = 0.0f;
+    float m_borderEnergy = 1.0f;
+    float m_errorMix = 0.0f;
     float m_dpr = 1.0f;
     bool m_previewBackdrop = false;
 };
@@ -422,6 +454,38 @@ void StormItem::setIntensity(float intensity) {
         return;
     m_intensity = intensity;
     emit intensityChanged();
+    update();
+}
+
+void StormItem::setLightningStrength(float lightningStrength) {
+    if (qFuzzyCompare(1.0f + m_lightningStrength, 1.0f + lightningStrength))
+        return;
+    m_lightningStrength = lightningStrength;
+    emit lightningStrengthChanged();
+    update();
+}
+
+void StormItem::setCloudExpand(float cloudExpand) {
+    if (qFuzzyCompare(1.0f + m_cloudExpand, 1.0f + cloudExpand))
+        return;
+    m_cloudExpand = cloudExpand;
+    emit cloudExpandChanged();
+    update();
+}
+
+void StormItem::setBorderEnergy(float borderEnergy) {
+    if (qFuzzyCompare(1.0f + m_borderEnergy, 1.0f + borderEnergy))
+        return;
+    m_borderEnergy = borderEnergy;
+    emit borderEnergyChanged();
+    update();
+}
+
+void StormItem::setErrorMix(float errorMix) {
+    if (qFuzzyCompare(1.0f + m_errorMix, 1.0f + errorMix))
+        return;
+    m_errorMix = errorMix;
+    emit errorMixChanged();
     update();
 }
 

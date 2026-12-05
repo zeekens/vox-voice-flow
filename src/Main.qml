@@ -1869,6 +1869,38 @@ ApplicationWindow {
                                         onToggled: backend.setBorderGlow(checked)
                                     }
 
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 14
+                                        enabled: backend.borderGlow
+                                        opacity: backend.borderGlow ? 1.0 : 0.45
+
+                                        Label {
+                                            Layout.preferredWidth: 160
+                                            text: qsTr("Lightning intensity")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        Slider {
+                                            id: glowIntensitySlider
+                                            objectName: "glowIntensitySlider"
+                                            Layout.fillWidth: true
+                                            from: 0.1
+                                            to: 1.0
+                                            stepSize: 0.05
+                                            value: backend.glowIntensity
+                                            onMoved: backend.setGlowIntensity(value)
+                                        }
+
+                                        Label {
+                                            Layout.preferredWidth: 44
+                                            horizontalAlignment: Text.AlignRight
+                                            text: Math.round(glowIntensitySlider.value * 100) + "%"
+                                            font.bold: true
+                                            color: win.cyberCyan
+                                        }
+                                    }
+
                                     Label {
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap

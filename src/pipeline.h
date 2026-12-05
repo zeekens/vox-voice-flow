@@ -81,7 +81,8 @@ public:
     // Warm worker, border glow, and detached CLI recording helpers.
     static void ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin);
     static void setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
-                             const QString &state, const QString &modeName = {});
+                             const QString &state, const QString &modeName = {},
+                             const QString &message = {}, qint64 tokens = 0, int timeoutMs = 0);
     static RecordingState readRecordingState(const QString &statePath);
     static bool writeRecordingState(const QString &statePath, const RecordingState &state, QString *error = nullptr);
     static void clearRecordingState(const QString &statePath);
@@ -107,6 +108,8 @@ public:
                                        int fallbackDurationMs = 0);
     static TokenUsage parseCodexUsage(const QByteArray &stdOut, const QByteArray &stdErr,
                                       const QString &fallbackModel);
+    static qint64 sumUsageTokens(const QList<TokenUsage> &usages);
+    static QString compactPreview(const QString &text, int maxChars = 130);
 
 signals:
     void recordingStarted();

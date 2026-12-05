@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool autoPaste READ autoPaste NOTIFY configChanged)
     Q_PROPERTY(bool notifyOnEvents READ notifyOnEvents NOTIFY configChanged)
     Q_PROPERTY(bool borderGlow READ borderGlow NOTIFY configChanged)
+    Q_PROPERTY(double glowIntensity READ glowIntensity NOTIFY configChanged)
 
     Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
@@ -80,6 +81,7 @@ public:
     bool autoPaste() const { return m_config.autoPaste; }
     bool notifyOnEvents() const { return m_config.notifyOnEvents; }
     bool borderGlow() const { return m_config.borderGlow; }
+    double glowIntensity() const { return m_config.glowIntensity; }
 
     QVariantList modes() const;
     QVariantList history() const;
@@ -117,6 +119,7 @@ public:
     Q_INVOKABLE void setAutoPaste(bool enabled);
     Q_INVOKABLE void setNotifyOnEvents(bool enabled);
     Q_INVOKABLE void setBorderGlow(bool enabled);
+    Q_INVOKABLE void setGlowIntensity(double intensity);
 
     Q_INVOKABLE void addVocabularyTerm(const QString &term);
     Q_INVOKABLE void removeVocabularyTerm(const QString &term);

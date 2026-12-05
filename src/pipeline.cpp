@@ -1073,15 +1073,27 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
 }
 
 void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
-                            const QString &state, const QString &modeName) {
+                            const QString &state, const QString &modeName,
+                            const QString &message, qint64 tokens, int timeoutMs) {
     if (!config.borderGlow && state != QLatin1String("hide"))
         return;
 
-    const QString payload = modeName.isEmpty() ? state : (state + QLatin1Char('\t') + modeName);
+    QJsonObject req;
+    req.insert(QStringLiteral("phase"), state);
+    if (!modeName.isEmpty())
+        req.insert(QStringLiteral("mode"), modeName);
+    if (!message.isEmpty())
+        req.insert(QStringLiteral("message"), message);
+    req.insert(QStringLiteral("intensity"), qBound(0.10, config.glowIntensity, 1.00));
+    if (tokens > 0)
+        req.insert(QStringLiteral("tokens"), tokens);
+    if (timeoutMs > 0)
+        req.insert(QStringLiteral("timeoutMs"), timeoutMs);
+
     QLocalSocket sock;
     sock.connectToServer(store.glowSocketPath());
     if (sock.waitForConnected(40)) {
-        sock.write(payload.toUtf8() + "\n");
+        sock.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + "\n");
         sock.flush();
         sock.waitForBytesWritten(40);
         sock.disconnectFromServer();
@@ -1089,9 +1101,17 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     }
 
     if (state != QLatin1String("hide") && !voxBin.isEmpty()) {
-        QStringList args{QStringLiteral("glow"), QStringLiteral("--phase"), state};
+        QStringList args{QStringLiteral("glow"),
+                         QStringLiteral("--phase"), state,
+                         QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2)};
         if (!modeName.isEmpty())
             args << QStringLiteral("--mode") << modeName;
+        if (!message.isEmpty())
+            args << QStringLiteral("--message") << message;
+        if (tokens > 0)
+            args << QStringLiteral("--tokens") << QString::number(tokens);
+        if (timeoutMs > 0)
+            args << QStringLiteral("--timeout") << QString::number(timeoutMs);
         QProcess::startDetached(voxBin, args);
     }
 }
@@ -1403,4 +1423,18 @@ TokenUsage Pipeline::parseCodexUsage(const QByteArray &stdOut, const QByteArray 
     if (usage.totalTokens <= 0)
         usage.totalTokens = usage.inputTokens + usage.outputTokens;
     return usage;
+}
+
+qint64 Pipeline::sumUsageTokens(const QList<TokenUsage> &usages) {
+    qint64 total = 0;
+    for (const TokenUsage &u : usages)
+        total += (u.totalTokens > 0 ? u.totalTokens : (u.inputTokens + u.outputTokens));
+    return total;
+}
+
+QString Pipeline::compactPreview(const QString &text, int maxChars) {
+    QString preview = text.simplified();
+    if (preview.size() > maxChars && maxChars > 3)
+        preview = preview.left(maxChars - 3) + QStringLiteral("...");
+    return preview;
 }

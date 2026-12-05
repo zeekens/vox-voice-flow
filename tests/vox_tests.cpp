@@ -501,6 +501,7 @@ private slots:
         cfg.openaiModel = QStringLiteral("gpt-4o-transcribe");
         cfg.openaiBaseUrl = QStringLiteral("http://127.0.0.1:9999/v1/audio/transcriptions");
         cfg.borderGlow = false;
+        cfg.glowIntensity = 0.45;
         QVERIFY(store.saveConfig(cfg));
 
         const QFileInfo info(store.configPath());
@@ -514,6 +515,14 @@ private slots:
         QCOMPARE(reloaded.openaiModel, QString("gpt-4o-transcribe"));
         QCOMPARE(reloaded.openaiBaseUrl, QString("http://127.0.0.1:9999/v1/audio/transcriptions"));
         QCOMPARE(reloaded.borderGlow, false);
+        QCOMPARE(reloaded.glowIntensity, 0.45);
+
+        cfg.glowIntensity = 2.5;
+        QVERIFY(store.saveConfig(cfg));
+        QCOMPARE(store.loadConfig().glowIntensity, 1.0);
+        cfg.glowIntensity = 0.01;
+        QVERIFY(store.saveConfig(cfg));
+        QCOMPARE(store.loadConfig().glowIntensity, 0.10);
     }
 
     void pipelineUploadsToOpenAiCompatibleEndpoint() {

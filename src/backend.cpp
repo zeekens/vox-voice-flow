@@ -99,11 +99,17 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         if (!m_activeWavPath.isEmpty())
             QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
-        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
-            Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                                   QStringLiteral("hide"));
+        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+            if (m_config.borderGlow) {
+                Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                       QStringLiteral("error"), activeModeName(), error, 0, 4500);
+            } else {
+                Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                       QStringLiteral("hide"));
+            }
+        }
         setStatus(false, false, QStringLiteral("error"), {}, error);
-        if (m_config.notifyOnEvents)
+        if (m_config.notifyOnEvents && !m_config.borderGlow)
             m_pipeline.sendNotification(QStringLiteral("Vox"), error, 6000);
     });
 
@@ -524,6 +530,15 @@ void Backend::setBorderGlow(bool enabled) {
     emit configChanged();
 }
 
+void Backend::setGlowIntensity(double intensity) {
+    const double clamped = qBound(0.10, intensity, 1.00);
+    if (qFuzzyCompare(1.0 + m_config.glowIntensity, 1.0 + clamped))
+        return;
+    m_config.glowIntensity = clamped;
+    persistConfig();
+    emit configChanged();
+}
+
 void Backend::addVocabularyTerm(const QString &term) {
     const QString cleaned = term.trimmed();
     if (cleaned.isEmpty() || m_config.vocabularyTerms.contains(cleaned))
@@ -694,9 +709,8 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
     }
-    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
-        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                               QStringLiteral("hide"));
+
+    const bool isGuiBin = QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox");
 
     if (result.ok) {
         HistoryEntry entry;
@@ -727,15 +741,31 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         setSelectedHistoryIndex(0);
         setStatus(false, false, QStringLiteral("idle"));
 
-        if (m_lastRunWasPaste && m_config.notifyOnEvents) {
-            QString preview = result.finalText.simplified();
-            if (preview.size() > 90)
-                preview = preview.left(87) + QStringLiteral("...");
-            m_pipeline.sendNotification(QStringLiteral("Vox"), preview, 3000);
+        const QString preview = Pipeline::compactPreview(result.finalText, 130);
+        const qint64 tokens = Pipeline::sumUsageTokens(result.usages);
+        if (isGuiBin) {
+            if (m_config.borderGlow && m_lastRunWasPaste) {
+                Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                       QStringLiteral("done"), result.modeName, preview, tokens, 2800);
+            } else {
+                Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                       QStringLiteral("hide"));
+            }
         }
+        if (m_lastRunWasPaste && m_config.notifyOnEvents && !m_config.borderGlow)
+            m_pipeline.sendNotification(QStringLiteral("Vox"), Pipeline::compactPreview(result.finalText, 90), 3000);
     } else {
         setStatus(false, false, QStringLiteral("error"), {}, result.error);
-        if (m_config.notifyOnEvents)
+        if (isGuiBin) {
+            if (m_config.borderGlow) {
+                Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                       QStringLiteral("error"), activeModeName(), result.error, 0, 4500);
+            } else {
+                Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                       QStringLiteral("hide"));
+            }
+        }
+        if (m_config.notifyOnEvents && !m_config.borderGlow)
             m_pipeline.sendNotification(QStringLiteral("Vox"), result.error, 6000);
     }
     m_lastRunWasPaste = false;
