@@ -35,6 +35,26 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         emit elapsedSecondsChanged();
     });
 
+    m_silenceWatchTimer.setInterval(150);
+    connect(&m_silenceWatchTimer, &QTimer::timeout, this, [this]() {
+        if (!m_recording || !m_waitingForSilence) {
+            m_silenceWatchTimer.stop();
+            m_waitingForSilence = false;
+            return;
+        }
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_recordingStartedMs;
+        if (Pipeline::wavTailRms(m_activeWavPath, 300) < 90.0)
+            m_silentStreakMs += 150;
+        else
+            m_silentStreakMs = 0;
+
+        if (m_silentStreakMs >= 1200 || elapsed >= 120000) {
+            m_silenceWatchTimer.stop();
+            m_waitingForSilence = false;
+            toggleRecording();
+        }
+    });
+
     m_watchDebounce.setSingleShot(true);
     m_watchDebounce.setInterval(100);
     connect(&m_watchDebounce, &QTimer::timeout, this, &Backend::reloadFromDisk);
@@ -56,6 +76,10 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
 
     connect(&m_pipeline, &Pipeline::recordingStarted, this, [this]() {
         m_elapsedSeconds = 0;
+        m_recordingStartedMs = QDateTime::currentMSecsSinceEpoch();
+        m_waitingForSilence = false;
+        m_silentStreakMs = 0;
+        m_silenceWatchTimer.stop();
         emit elapsedSecondsChanged();
         m_elapsedTimer.start();
         setStatus(true, false, QStringLiteral("recording"), activeModeName());
@@ -69,6 +93,8 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
 
     connect(&m_pipeline, &Pipeline::recordingFailed, this, [this](const QString &error) {
         m_elapsedTimer.stop();
+        m_silenceWatchTimer.stop();
+        m_waitingForSilence = false;
         if (!m_activeWavPath.isEmpty())
             QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
@@ -82,6 +108,8 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
 
     connect(&m_pipeline, &Pipeline::recordingStopped, this, [this](const QString &wavPath, int durationMs) {
         m_elapsedTimer.stop();
+        m_silenceWatchTimer.stop();
+        m_waitingForSilence = false;
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
         if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
@@ -212,6 +240,8 @@ void Backend::toggleRecording() {
 
 void Backend::cancelOperation() {
     m_elapsedTimer.stop();
+    m_silenceWatchTimer.stop();
+    m_waitingForSilence = false;
     m_pipeline.cancel();
     if (!m_activeWavPath.isEmpty()) {
         QFile::remove(m_activeWavPath);
@@ -616,13 +646,38 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
 
 void Backend::handleIpcCommand(const QString &command) {
     if (command == QLatin1String("toggle")) {
+        if (m_waitingForSilence) {
+            m_silenceWatchTimer.stop();
+            m_waitingForSilence = false;
+        }
         toggleRecording();
     } else if (command == QLatin1String("start")) {
-        if (!m_recording && !m_busy)
+        if (m_waitingForSilence) {
+            m_silenceWatchTimer.stop();
+            m_waitingForSilence = false;
             toggleRecording();
+        } else if (!m_recording && !m_busy) {
+            toggleRecording();
+        }
     } else if (command == QLatin1String("stop")) {
-        if (m_recording)
+        if (!m_recording)
+            return;
+        if (m_waitingForSilence) {
+            m_silenceWatchTimer.stop();
+            m_waitingForSilence = false;
             toggleRecording();
+            return;
+        }
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_recordingStartedMs;
+        if (Pipeline::isLikelyHardwareHoldTimeout(elapsed, m_activeWavPath)) {
+            // Apple keyboard controller releases held keys around ~9.3-9.5s while the
+            // user is still speaking; keep recording until 1.2s of silence or a tap.
+            m_waitingForSilence = true;
+            m_silentStreakMs = 0;
+            m_silenceWatchTimer.start();
+            return;
+        }
+        toggleRecording();
     } else if (command == QLatin1String("cancel")) {
         cancelOperation();
     } else if (command == QLatin1String("open")) {

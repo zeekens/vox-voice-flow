@@ -470,8 +470,19 @@ int runCli(int argc, char *argv[]) {
         }
 
         const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
-        if (rec.valid() && Pipeline::isProcessAlive(rec.pid))
+        if (rec.valid() && Pipeline::isProcessAlive(rec.pid)) {
+            if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
+                RecordingState updated = rec;
+                updated.forceStop = true;
+                Pipeline::writeRecordingState(store.recordingStatePath(), updated);
+                if (opts.json)
+                    printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
+                else
+                    QTextStream(stdout) << "Stopping recording.\n";
+                return 0;
+            }
             return executeStopAndTranscribe(app, store, config, opts, rec);
+        }
 
         Pipeline::clearRecordingState(store.recordingStatePath());
         const QString wavPath = store.runtimeDir() + QStringLiteral("/vox-rec-")
@@ -510,6 +521,16 @@ int runCli(int argc, char *argv[]) {
         }
         const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
         if (rec.valid() && Pipeline::isProcessAlive(rec.pid)) {
+            if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
+                RecordingState updated = rec;
+                updated.forceStop = true;
+                Pipeline::writeRecordingState(store.recordingStatePath(), updated);
+                if (opts.json)
+                    printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
+                else
+                    QTextStream(stdout) << "Stopping recording.\n";
+                return 0;
+            }
             const QString err = QStringLiteral("Already recording.");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
@@ -552,7 +573,7 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stdout) << "Stopped via running Vox window.\n";
             return 0;
         }
-        const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
+        RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
         if (!rec.valid() || !Pipeline::isProcessAlive(rec.pid)) {
             Pipeline::clearRecordingState(store.recordingStatePath());
             const QString err = QStringLiteral("No active recording.");
@@ -561,6 +582,54 @@ int runCli(int argc, char *argv[]) {
             else
                 QTextStream(stderr) << err << "\n";
             return 1;
+        }
+        if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
+            rec.forceStop = true;
+            Pipeline::writeRecordingState(store.recordingStatePath(), rec);
+            if (opts.json)
+                printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
+            else
+                QTextStream(stdout) << "Stopping recording.\n";
+            return 0;
+        }
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - rec.startedAtMs;
+        if (Pipeline::isLikelyHardwareHoldTimeout(elapsed, rec.wavPath)) {
+            rec.waitingPid = QCoreApplication::applicationPid();
+            rec.forceStop = false;
+            Pipeline::writeRecordingState(store.recordingStatePath(), rec);
+
+            int silentStreakMs = 0;
+            bool cancelled = false;
+            QEventLoop waitLoop;
+            QTimer poll;
+            poll.setInterval(150);
+            QObject::connect(&poll, &QTimer::timeout, &waitLoop, [&]() {
+                const RecordingState latest = Pipeline::readRecordingState(store.recordingStatePath());
+                if (!latest.valid() || !Pipeline::isProcessAlive(latest.pid)) {
+                    cancelled = true;
+                    waitLoop.quit();
+                    return;
+                }
+                if (latest.forceStop) {
+                    waitLoop.quit();
+                    return;
+                }
+                if (Pipeline::wavTailRms(latest.wavPath, 300) < 90.0)
+                    silentStreakMs += 150;
+                else
+                    silentStreakMs = 0;
+
+                const qint64 totalElapsed = QDateTime::currentMSecsSinceEpoch() - latest.startedAtMs;
+                if (silentStreakMs >= 1200 || totalElapsed >= 120000)
+                    waitLoop.quit();
+            });
+            poll.start();
+            waitLoop.exec();
+            if (cancelled)
+                return 0;
+            rec = Pipeline::readRecordingState(store.recordingStatePath());
+            if (!rec.valid() || !Pipeline::isProcessAlive(rec.pid))
+                return 0;
         }
         return executeStopAndTranscribe(app, store, config, opts, rec);
     }

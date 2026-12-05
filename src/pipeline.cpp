@@ -13,8 +13,10 @@
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
+#include <QtEndian>
 
 #include <cerrno>
+#include <cmath>
 #include <csignal>
 
 namespace {
@@ -1048,6 +1050,8 @@ RecordingState Pipeline::readRecordingState(const QString &statePath) {
     state.pid = obj.value(QStringLiteral("pid")).toInteger();
     state.wavPath = obj.value(QStringLiteral("wavPath")).toString();
     state.startedAtMs = obj.value(QStringLiteral("startedAtMs")).toInteger();
+    state.waitingPid = obj.value(QStringLiteral("waitingPid")).toInteger();
+    state.forceStop = obj.value(QStringLiteral("forceStop")).toBool(false);
     return state;
 }
 
@@ -1058,6 +1062,8 @@ bool Pipeline::writeRecordingState(const QString &statePath, const RecordingStat
     obj.insert(QStringLiteral("pid"), state.pid);
     obj.insert(QStringLiteral("wavPath"), state.wavPath);
     obj.insert(QStringLiteral("startedAtMs"), state.startedAtMs);
+    obj.insert(QStringLiteral("waitingPid"), state.waitingPid);
+    obj.insert(QStringLiteral("forceStop"), state.forceStop);
 
     QSaveFile file(statePath);
     file.setDirectWriteFallback(false);
@@ -1142,6 +1148,42 @@ bool Pipeline::stopDetachedRecorder(qint64 pid, QString *error) {
 
     ::kill(static_cast<pid_t>(pid), SIGKILL);
     return true;
+}
+
+double Pipeline::wavTailRms(const QString &wavPath, int windowMs) {
+    QFile file(wavPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0.0;
+    const qint64 totalSize = file.size();
+    if (totalSize <= kMinWavBytes || windowMs <= 0)
+        return 0.0;
+
+    // Recording format is 16 kHz, 1 channel, 16-bit signed PCM (32000 bytes/s).
+    const qint64 windowBytes = (static_cast<qint64>(32000) * windowMs) / 1000;
+    qint64 startPos = qMax<qint64>(kMinWavBytes, totalSize - windowBytes);
+    // Align to 2-byte sample boundary after the 44-byte RIFF header.
+    startPos = kMinWavBytes + (((startPos - kMinWavBytes) + 1) & ~qint64(1));
+    if (startPos >= totalSize)
+        return 0.0;
+
+    if (!file.seek(startPos))
+        return 0.0;
+    const QByteArray pcm = file.read(totalSize - startPos);
+    const qsizetype sampleCount = pcm.size() / 2;
+    if (sampleCount <= 0)
+        return 0.0;
+
+    double sumSq = 0.0;
+    const auto *raw = reinterpret_cast<const uchar *>(pcm.constData());
+    for (qsizetype i = 0; i < sampleCount; ++i) {
+        const double sample = static_cast<double>(qFromLittleEndian<qint16>(raw + i * 2));
+        sumSq += sample * sample;
+    }
+    return std::sqrt(sumSq / static_cast<double>(sampleCount));
+}
+
+bool Pipeline::isLikelyHardwareHoldTimeout(qint64 elapsedMs, const QString &wavPath) {
+    return elapsedMs >= 8500 && elapsedMs <= 9450 && wavTailRms(wavPath, 600) >= 100.0;
 }
 
 QString Pipeline::buildLanguageDirective(const QString &language) {

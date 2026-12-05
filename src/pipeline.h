@@ -30,6 +30,8 @@ struct RecordingState {
     qint64 pid = 0;
     QString wavPath;
     qint64 startedAtMs = 0;
+    qint64 waitingPid = 0;
+    bool forceStop = false;
 
     bool valid() const { return pid > 0 && !wavPath.isEmpty(); }
 };
@@ -87,6 +89,8 @@ public:
                                        const QString &pwRecordBin = QStringLiteral("pw-record"),
                                        QString *error = nullptr);
     static bool stopDetachedRecorder(qint64 pid, QString *error = nullptr);
+    static double wavTailRms(const QString &wavPath, int windowMs);
+    static bool isLikelyHardwareHoldTimeout(qint64 elapsedMs, const QString &wavPath);
 
     // Pure prompt and text helpers.
     static QString buildLanguageDirective(const QString &language);

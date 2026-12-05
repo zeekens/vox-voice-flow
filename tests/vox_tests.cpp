@@ -14,7 +14,9 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
+#include <cmath>
 
 #include "agyworker.h"
 #include "backend.h"
@@ -595,6 +597,32 @@ private slots:
         const PipelineResult errRes = finishedSpy.at(0).at(0).value<PipelineResult>();
         QVERIFY(!errRes.ok);
         QVERIFY(errRes.error.contains("Invalid API key"));
+    }
+
+    void pipelineDetectsWavTailRmsAndHardwareHoldTimeout() {
+        QTemporaryDir dir;
+        // Silent 16 kHz s16le WAV (~1 second).
+        const QString silentWav = dir.filePath("silent.wav");
+        QByteArray silentData = fakeWavBytes().left(44);
+        silentData.append(QByteArray(32000, '\0'));
+        QVERIFY(write(silentWav, silentData));
+        QVERIFY(Pipeline::wavTailRms(silentWav, 600) < 10.0);
+        QVERIFY(!Pipeline::isLikelyHardwareHoldTimeout(9000, silentWav));
+
+        // Speech-amplitude sine wave (~1000 RMS).
+        const QString speechWav = dir.filePath("speech.wav");
+        QByteArray speechData = fakeWavBytes().left(44);
+        for (int i = 0; i < 16000; ++i) {
+            const qint16 sample = static_cast<qint16>(1400.0 * std::sin(2.0 * 3.14159265 * 440.0 * i / 16000.0));
+            char bytes[2];
+            qToLittleEndian(sample, bytes);
+            speechData.append(bytes, 2);
+        }
+        QVERIFY(write(speechWav, speechData));
+        QVERIFY(Pipeline::wavTailRms(speechWav, 600) > 500.0);
+        QVERIFY(Pipeline::isLikelyHardwareHoldTimeout(9000, speechWav));
+        QVERIFY(!Pipeline::isLikelyHardwareHoldTimeout(4000, speechWav));
+        QVERIFY(!Pipeline::isLikelyHardwareHoldTimeout(10500, speechWav));
     }
 
     void pipelineRunsTwoStageAgyAndCodex() {

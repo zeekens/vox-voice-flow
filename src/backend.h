@@ -150,11 +150,15 @@ private:
     QString m_statusDetail;
     QString m_errorMessage;
     int m_elapsedSeconds = 0;
+    qint64 m_recordingStartedMs = 0;
+    bool m_waitingForSilence = false;
+    int m_silentStreakMs = 0;
     int m_selectedHistoryIndex = 0;
     QString m_activeWavPath;
     bool m_lastRunWasPaste = false;
 
     QTimer m_elapsedTimer;
+    QTimer m_silenceWatchTimer;
     QTimer m_watchDebounce;
     QFileSystemWatcher m_watcher;
     QLocalServer m_ipcServer;
