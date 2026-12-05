@@ -207,8 +207,10 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     ToolPaths tools;
     tools.workerSocketPath = store.workerSocketPath();
     Pipeline pipeline(tools);
-    Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("transcribing"));
-    if (config.notifyOnEvents)
+    const QString activeModeName = Store::findMode(config, opts.modeId.isEmpty() ? config.activeModeId : opts.modeId).name;
+    Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("transcribing"),
+                           activeModeName);
+    if (config.notifyOnEvents && !config.borderGlow)
         pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
 
     const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : config.autoPaste;
@@ -496,13 +498,15 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << startErr << "\n";
             return 1;
         }
-        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("listening"));
+        const QString modeName = Store::findMode(config, config.activeModeId).name;
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("listening"),
+                               modeName);
         Pipeline::ensureWarmWorker(store, config, QCoreApplication::applicationFilePath());
-        if (config.notifyOnEvents) {
+        if (config.notifyOnEvents && !config.borderGlow) {
             Pipeline notifier;
             notifier.sendNotification(
                 QStringLiteral("Vox"),
-                QStringLiteral("Listening (%1)...").arg(Store::findMode(config, config.activeModeId).name), 0);
+                QStringLiteral("Listening (%1)...").arg(modeName), 0);
         }
         if (opts.json)
             printJson({{QStringLiteral("ok"), true}, {QStringLiteral("recording"), true}, {QStringLiteral("wavPath"), wavPath}});
@@ -549,13 +553,15 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << startErr << "\n";
             return 1;
         }
-        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("listening"));
+        const QString modeName = Store::findMode(config, config.activeModeId).name;
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("listening"),
+                               modeName);
         Pipeline::ensureWarmWorker(store, config, QCoreApplication::applicationFilePath());
-        if (config.notifyOnEvents) {
+        if (config.notifyOnEvents && !config.borderGlow) {
             Pipeline notifier;
             notifier.sendNotification(
                 QStringLiteral("Vox"),
-                QStringLiteral("Listening (%1)...").arg(Store::findMode(config, config.activeModeId).name), 0);
+                QStringLiteral("Listening (%1)...").arg(modeName), 0);
         }
         if (opts.json)
             printJson({{QStringLiteral("ok"), true}, {QStringLiteral("recording"), true}, {QStringLiteral("wavPath"), wavPath}});

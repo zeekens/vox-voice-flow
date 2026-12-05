@@ -85,8 +85,8 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         setStatus(true, false, QStringLiteral("recording"), activeModeName());
         if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                                   QStringLiteral("listening"));
-        if (m_config.notifyOnEvents)
+                                   QStringLiteral("listening"), activeModeName());
+        if (m_config.notifyOnEvents && !m_config.borderGlow)
             m_pipeline.sendNotification(QStringLiteral("Vox"),
                                         QStringLiteral("Listening (%1)...").arg(activeModeName()), 0);
     });
@@ -113,8 +113,8 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
         if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                                   QStringLiteral("transcribing"));
-        if (m_config.notifyOnEvents)
+                                   QStringLiteral("transcribing"), activeModeName());
+        if (m_config.notifyOnEvents && !m_config.borderGlow)
             m_pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
         m_lastRunWasPaste = m_config.autoPaste;
         m_pipeline.runAudioPipeline(wavPath, m_config, {}, {}, m_config.autoPaste, durationMs);

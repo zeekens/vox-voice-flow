@@ -1020,22 +1020,27 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
 }
 
 void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
-                            const QString &state) {
+                            const QString &state, const QString &modeName) {
     if (!config.borderGlow && state != QLatin1String("hide"))
         return;
 
+    const QString payload = modeName.isEmpty() ? state : (state + QLatin1Char('\t') + modeName);
     QLocalSocket sock;
     sock.connectToServer(store.glowSocketPath());
     if (sock.waitForConnected(40)) {
-        sock.write(state.toUtf8() + "\n");
+        sock.write(payload.toUtf8() + "\n");
         sock.flush();
         sock.waitForBytesWritten(40);
         sock.disconnectFromServer();
         return;
     }
 
-    if (state != QLatin1String("hide") && !voxBin.isEmpty())
-        QProcess::startDetached(voxBin, {QStringLiteral("glow"), QStringLiteral("--phase"), state});
+    if (state != QLatin1String("hide") && !voxBin.isEmpty()) {
+        QStringList args{QStringLiteral("glow"), QStringLiteral("--phase"), state};
+        if (!modeName.isEmpty())
+            args << QStringLiteral("--mode") << modeName;
+        QProcess::startDetached(voxBin, args);
+    }
 }
 
 RecordingState Pipeline::readRecordingState(const QString &statePath) {

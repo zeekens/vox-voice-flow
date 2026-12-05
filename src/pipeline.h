@@ -80,7 +80,7 @@ public:
     // Warm worker, border glow, and detached CLI recording helpers.
     static void ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin);
     static void setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
-                             const QString &state);
+                             const QString &state, const QString &modeName = {});
     static RecordingState readRecordingState(const QString &statePath);
     static bool writeRecordingState(const QString &statePath, const RecordingState &state, QString *error = nullptr);
     static void clearRecordingState(const QString &statePath);

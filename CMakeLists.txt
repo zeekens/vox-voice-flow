@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui OpenGL Network Qml Quick QuickControls2 DBus Test)
 find_package(LayerShellQt QUIET)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
@@ -19,7 +19,7 @@ list(REMOVE_ITEM vox_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(vox_core STATIC ${vox_sources})
 target_include_directories(vox_core PUBLIC src)
 target_link_libraries(vox_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
+  Qt6::Core Qt6::Gui Qt6::OpenGL Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
 if(LayerShellQt_FOUND)
   target_link_libraries(vox_core PUBLIC LayerShellQt::Interface)
   target_compile_definitions(vox_core PUBLIC VOX_HAS_LAYERSHELL=1)
