@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -10,10 +11,20 @@
 #include <QUuid>
 #include <QVariantMap>
 
+namespace {
+
+ToolPaths resolveBackendTools(const Store &store, ToolPaths tools) {
+    if (tools.workerSocketPath.isEmpty() && tools.agy == QLatin1String("agy"))
+        tools.workerSocketPath = store.workerSocketPath();
+    return tools;
+}
+
+} // namespace
+
 Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     : QObject(parent),
       m_store(store),
-      m_pipeline(tools, this) {
+      m_pipeline(resolveBackendTools(m_store, tools), this) {
     m_config = m_store.loadConfig();
     m_history = m_store.loadHistory();
     m_selectedHistoryIndex = m_history.isEmpty() ? -1 : 0;
@@ -50,7 +61,7 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         setStatus(true, false, QStringLiteral("recording"), activeModeName());
         if (m_config.notifyOnEvents)
             m_pipeline.sendNotification(QStringLiteral("Vox"),
-                                        QStringLiteral("Listening (%1)...").arg(activeModeName()), true);
+                                        QStringLiteral("Listening (%1)...").arg(activeModeName()), 0);
     });
 
     connect(&m_pipeline, &Pipeline::recordingFailed, this, [this](const QString &error) {
@@ -60,14 +71,14 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         m_activeWavPath.clear();
         setStatus(false, false, QStringLiteral("error"), {}, error);
         if (m_config.notifyOnEvents)
-            m_pipeline.sendNotification(QStringLiteral("Vox"), error, false);
+            m_pipeline.sendNotification(QStringLiteral("Vox"), error, 6000);
     });
 
     connect(&m_pipeline, &Pipeline::recordingStopped, this, [this](const QString &wavPath, int durationMs) {
         m_elapsedTimer.stop();
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
         if (m_config.notifyOnEvents)
-            m_pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), true);
+            m_pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
         m_lastRunWasPaste = m_config.autoPaste;
         m_pipeline.runAudioPipeline(wavPath, m_config, {}, {}, m_config.autoPaste, durationMs);
     });
@@ -181,6 +192,8 @@ void Backend::toggleRecording() {
 
     m_activeWavPath = m_store.runtimeDir() + QStringLiteral("/vox-gui-")
                       + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
+    if (m_pipeline.tools().agy == QLatin1String("agy") && !m_pipeline.tools().workerSocketPath.isEmpty())
+        Pipeline::ensureWarmWorker(m_store, m_config, QCoreApplication::applicationFilePath());
     m_pipeline.startRecording(m_activeWavPath);
 }
 
@@ -537,12 +550,12 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
             QString preview = result.finalText.simplified();
             if (preview.size() > 90)
                 preview = preview.left(87) + QStringLiteral("...");
-            m_pipeline.sendNotification(QStringLiteral("Vox"), preview, true);
+            m_pipeline.sendNotification(QStringLiteral("Vox"), preview, 3000);
         }
     } else {
         setStatus(false, false, QStringLiteral("error"), {}, result.error);
         if (m_config.notifyOnEvents)
-            m_pipeline.sendNotification(QStringLiteral("Vox"), result.error, false);
+            m_pipeline.sendNotification(QStringLiteral("Vox"), result.error, 6000);
     }
     m_lastRunWasPaste = false;
 }

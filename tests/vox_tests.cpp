@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "agyworker.h"
 #include "backend.h"
 #include "pipeline.h"
 #include "store.h"
@@ -296,6 +297,194 @@ private slots:
         QFile hyprFile(dir.filePath("hypr_calls"));
         QVERIFY(hyprFile.open(QIODevice::ReadOnly));
         QCOMPARE(QString::fromUtf8(hyprFile.readAll()).trimmed(), QString("dispatch o.universal_paste"));
+    }
+
+    void agyWorkerHandlesWarmupRequestsModelSwitchAndRecycle() {
+        QTemporaryDir dir;
+        const QString fakeAgy = dir.filePath("agy");
+        const QString sockPath = dir.filePath("vox-agy.sock");
+        const QString spawnsLog = dir.filePath("spawns.log");
+
+        // Fake stream-json agy script that logs each invocation's model, emits init,
+        // replies READY on warmup, and echoes prompts back on subsequent turns.
+        QVERIFY(writeExecutable(
+            fakeAgy,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "model = ''\n"
+            "args = sys.argv[1:]\n"
+            "for i, a in enumerate(args):\n"
+            "    if a == '--model' and i + 1 < len(args):\n"
+            "        model = args[i + 1]\n"
+            "with open('" + spawnsLog.toUtf8() + "', 'a') as f:\n"
+            "    f.write(model + '\\n')\n"
+            "print(json.dumps({'event': 'init', 'conversation_id': 'c1'}), flush=True)\n"
+            "turn = 0\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    req = json.loads(line)\n"
+            "    content = req.get('message', {}).get('content', '')\n"
+            "    if turn == 0:\n"
+            "        resp = 'READY'\n"
+            "    else:\n"
+            "        resp = f'[{model}:t{turn}] {content}'\n"
+            "    turn += 1\n"
+            "    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': resp}}), flush=True)\n"));
+
+        AgyWorker worker(sockPath, dir.path(), fakeAgy, 2, 60000);
+        QVERIFY(worker.start("model-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(worker.isReady(), 5000);
+
+        auto sendReq = [&](const QString &model, const QString &prompt) -> QJsonObject {
+            QLocalSocket sock;
+            QByteArray reply;
+            QEventLoop loop;
+            QObject::connect(&sock, &QLocalSocket::readyRead, &loop, [&]() {
+                reply.append(sock.readAll());
+                if (reply.contains('\n'))
+                    loop.quit();
+            });
+            QObject::connect(&sock, &QLocalSocket::disconnected, &loop, &QEventLoop::quit);
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+
+            sock.connectToServer(sockPath);
+            if (!sock.waitForConnected(2000))
+                return {};
+            QJsonObject obj{{"model", model}, {"prompt", prompt}};
+            sock.write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + "\n");
+            sock.flush();
+            if (!reply.contains('\n'))
+                loop.exec();
+            return QJsonDocument::fromJson(reply.trimmed()).object();
+        };
+
+        const QJsonObject r1 = sendReq("model-a", "first");
+        QVERIFY(r1.value("ok").toBool());
+        QCOMPARE(r1.value("text").toString(), QString("[model-a:t1] first"));
+        QCOMPARE(worker.turnsCompleted(), 1);
+
+        // Turn 2 hits maxTurns=2 and triggers a background recycle.
+        const QJsonObject r2 = sendReq("model-a", "second");
+        QVERIFY(r2.value("ok").toBool());
+        QCOMPARE(r2.value("text").toString(), QString("[model-a:t2] second"));
+        QTRY_COMPARE_WITH_TIMEOUT(lines(spawnsLog), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(worker.isReady(), 5000);
+
+        // Switching model restarts agy with the new model.
+        const QJsonObject r3 = sendReq("model-b", "third");
+        QVERIFY(r3.value("ok").toBool());
+        QCOMPARE(r3.value("text").toString(), QString("[model-b:t1] third"));
+        QCOMPARE(lines(spawnsLog), 3);
+    }
+
+    void pipelineUsesWarmWorkerAndFallsBackWhenUnavailable() {
+        QTemporaryDir dir;
+        const QString wav = dir.filePath("clip.wav");
+        QVERIFY(write(wav, fakeWavBytes()));
+        const QString sockPath = dir.filePath("vox-agy.sock");
+        const QString directLog = dir.filePath("direct.log");
+
+        // Fake agy supports both stream-json (for worker) and --print (for direct fallback).
+        const QString fakeAgy = dir.filePath("agy");
+        QVERIFY(writeExecutable(
+            fakeAgy,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--input-format' in args:\n"
+            "    print(json.dumps({'event': 'init'}), flush=True)\n"
+            "    t = 0\n"
+            "    for line in sys.stdin:\n"
+            "        if not line.strip(): continue\n"
+            "        resp = 'READY' if t == 0 else 'from-warm-worker'\n"
+            "        t += 1\n"
+            "        print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': resp}}), flush=True)\n"
+            "else:\n"
+            "    with open('" + directLog.toUtf8() + "', 'a') as f:\n"
+            "        f.write('direct\\n')\n"
+            "    print('from-direct-agy')\n"));
+
+        AgyWorker worker(sockPath, dir.path(), fakeAgy, 8, 60000);
+        QVERIFY(worker.start("gemini-4-hydrogen-low"));
+        QTRY_VERIFY_WITH_TIMEOUT(worker.isReady(), 5000);
+
+        ToolPaths tools;
+        tools.agy = fakeAgy;
+        tools.workerSocketPath = sockPath;
+
+        Pipeline pipeline(tools);
+        QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = "agy";
+        cfg.postProcessBackend = "none";
+
+        pipeline.runAudioPipeline(wav, cfg, "clean", "en", false, 500);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+        const PipelineResult warmRes = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY2(warmRes.ok, qPrintable(warmRes.error));
+        QCOMPARE(warmRes.finalText, QString("from-warm-worker"));
+        QCOMPARE(lines(directLog), 0);
+
+        // Stop worker and verify transparent fallback to direct agy.
+        worker.stop();
+        finishedSpy.clear();
+        pipeline.runTextPipeline("hello", cfg, "clean", "agy", "en", false);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+        const PipelineResult directRes = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY2(directRes.ok, qPrintable(directRes.error));
+        QCOMPARE(directRes.finalText, QString("from-direct-agy"));
+        QCOMPARE(lines(directLog), 1);
+    }
+
+    void pipelineCompressesLargeWavWithFfmpeg() {
+        QTemporaryDir dir;
+        const QString wav = dir.filePath("big.wav");
+        QByteArray bigWav = fakeWavBytes();
+        bigWav.append(QByteArray(5000, '\0'));
+        QVERIFY(write(wav, bigWav));
+
+        ToolPaths tools;
+        tools.ffmpeg = dir.filePath("ffmpeg");
+        tools.agy = dir.filePath("agy");
+        tools.workerSocketPath = dir.filePath("missing-worker.sock");
+
+        QVERIFY(writeExecutable(
+            tools.ffmpeg,
+            "#!/bin/bash\n"
+            "printf '%s\\n' \"$*\" > '" + dir.path().toUtf8() + "/ffmpeg_args'\n"
+            "out=\"${@: -1}\"\n"
+            "printf 'OggSfakeopusdata' > \"$out\"\n"));
+        QVERIFY(writeExecutable(
+            tools.agy,
+            "#!/bin/bash\n"
+            "printf '%s\\n' \"$@\" > '" + dir.path().toUtf8() + "/agy_args'\n"
+            "echo 'Compressed transcription.'\n"));
+
+        Pipeline pipeline(tools);
+        QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = "agy";
+        cfg.postProcessBackend = "none";
+
+        pipeline.runAudioPipeline(wav, cfg, "clean", "en", false, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+        const PipelineResult res = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY2(res.ok, qPrintable(res.error));
+        QCOMPARE(res.finalText, QString("Compressed transcription."));
+
+        QFile ffArgs(dir.filePath("ffmpeg_args"));
+        QVERIFY(ffArgs.open(QIODevice::ReadOnly));
+        const QString ffStr = QString::fromUtf8(ffArgs.readAll());
+        QVERIFY(ffStr.contains("-c:a libopus"));
+        QVERIFY(ffStr.contains("-b:a 24k"));
+
+        QFile agyArgs(dir.filePath("agy_args"));
+        QVERIFY(agyArgs.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(agyArgs.readAll()).contains(".ogg"));
+        // Temporary .ogg must be cleaned up after completion.
+        QVERIFY(QDir(dir.path()).entryList({"*.ogg"}, QDir::Files).isEmpty());
     }
 
     void pipelineRunsTwoStageAgyAndCodex() {

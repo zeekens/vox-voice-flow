@@ -57,6 +57,7 @@ public:
     QString configPath() const { return m_configDir + QStringLiteral("/config.json"); }
     QString historyPath() const { return m_dataDir + QStringLiteral("/history.json"); }
     QString socketPath() const { return m_runtimeDir + QStringLiteral("/vox.sock"); }
+    QString workerSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-agy.sock"); }
     QString recordingStatePath() const { return m_runtimeDir + QStringLiteral("/vox-recording.json"); }
 
     AppConfig loadConfig() const;

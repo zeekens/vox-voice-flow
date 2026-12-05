@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "agyworker.h"
 #include "pipeline.h"
 #include "store.h"
 
@@ -41,7 +42,8 @@ void printHelp() {
         << "  vox transcribe <file> [options]  Transcribe an audio file\n"
         << "  vox process <text|-> [options]   Process text with a prompt mode\n"
         << "  vox modes [--json]               List available modes\n"
-        << "  vox history [--limit N] [--json] Show recent dictation history\n\n"
+        << "  vox history [--limit N] [--json] Show recent dictation history\n"
+        << "  vox worker                       Run persistent warm agy worker\n\n"
         << "Options:\n"
         << "  --mode ID                        Override prompt mode id\n"
         << "  --backend agy|codex|none         Override post-process backend (for process)\n"
@@ -191,7 +193,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
         const QString err = stopErr.isEmpty() ? QStringLiteral("No audio was recorded.") : stopErr;
         if (config.notifyOnEvents) {
             Pipeline notifier;
-            notifier.sendNotification(QStringLiteral("Vox"), err, false);
+            notifier.sendNotification(QStringLiteral("Vox"), err, 6000);
         }
         if (opts.json)
             printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
@@ -200,9 +202,11 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
         return 1;
     }
 
-    Pipeline pipeline;
+    ToolPaths tools;
+    tools.workerSocketPath = store.workerSocketPath();
+    Pipeline pipeline(tools);
     if (config.notifyOnEvents)
-        pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), true);
+        pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
 
     const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : config.autoPaste;
     PipelineResult captured;
@@ -217,7 +221,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
 
     if (!captured.ok) {
         if (config.notifyOnEvents)
-            pipeline.sendNotification(QStringLiteral("Vox"), captured.error, false);
+            pipeline.sendNotification(QStringLiteral("Vox"), captured.error, 6000);
         if (opts.json)
             printJson(resultToJson(captured));
         else
@@ -242,7 +246,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
         QString preview = captured.finalText.simplified();
         if (preview.size() > 90)
             preview = preview.left(87) + QStringLiteral("...");
-        pipeline.sendNotification(QStringLiteral("Vox"), preview, true);
+        pipeline.sendNotification(QStringLiteral("Vox"), preview, 3000);
     }
 
     if (opts.json)
@@ -282,16 +286,26 @@ int runCli(int argc, char *argv[]) {
     Store store;
     const AppConfig config = store.loadConfig();
 
+    if (opts.command == QLatin1String("worker")) {
+        AgyWorker worker(store.workerSocketPath(), store.runtimeDir());
+        if (!worker.start(config.agyModel))
+            return 0;
+        QObject::connect(&worker, &AgyWorker::idleShutdown, &app, &QCoreApplication::quit);
+        return app.exec();
+    }
+
     if (opts.command == QLatin1String("status")) {
         const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
         const bool recAlive = rec.valid() && Pipeline::isProcessAlive(rec.pid);
         const bool guiRunning = isIpcListening(store.socketPath());
+        const bool workerRunning = isIpcListening(store.workerSocketPath());
         const QList<HistoryEntry> hist = store.loadHistory();
         if (opts.json) {
             QJsonObject obj;
             obj.insert(QStringLiteral("recording"), recAlive);
             obj.insert(QStringLiteral("pid"), recAlive ? rec.pid : 0);
             obj.insert(QStringLiteral("guiRunning"), guiRunning);
+            obj.insert(QStringLiteral("warmWorkerRunning"), workerRunning);
             obj.insert(QStringLiteral("activeModeId"), config.activeModeId);
             obj.insert(QStringLiteral("activeModeName"), Store::findMode(config, config.activeModeId).name);
             obj.insert(QStringLiteral("language"), config.language);
@@ -304,6 +318,7 @@ int runCli(int argc, char *argv[]) {
             QTextStream(stdout)
                 << "State: " << (recAlive ? "recording" : "idle") << "\n"
                 << "GUI: " << (guiRunning ? "running" : "closed") << "\n"
+                << "Warm worker: " << (workerRunning ? "running" : "idle") << "\n"
                 << "Mode: " << Store::findMode(config, config.activeModeId).name << " (" << config.activeModeId
                 << ")\n"
                 << "Language: " << config.language << "\n"
@@ -387,11 +402,12 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << startErr << "\n";
             return 1;
         }
+        Pipeline::ensureWarmWorker(store, config, QCoreApplication::applicationFilePath());
         if (config.notifyOnEvents) {
             Pipeline notifier;
             notifier.sendNotification(
                 QStringLiteral("Vox"),
-                QStringLiteral("Listening (%1)...").arg(Store::findMode(config, config.activeModeId).name), true);
+                QStringLiteral("Listening (%1)...").arg(Store::findMode(config, config.activeModeId).name), 0);
         }
         if (opts.json)
             printJson({{QStringLiteral("ok"), true}, {QStringLiteral("recording"), true}, {QStringLiteral("wavPath"), wavPath}});
@@ -428,11 +444,12 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << startErr << "\n";
             return 1;
         }
+        Pipeline::ensureWarmWorker(store, config, QCoreApplication::applicationFilePath());
         if (config.notifyOnEvents) {
             Pipeline notifier;
             notifier.sendNotification(
                 QStringLiteral("Vox"),
-                QStringLiteral("Listening (%1)...").arg(Store::findMode(config, config.activeModeId).name), true);
+                QStringLiteral("Listening (%1)...").arg(Store::findMode(config, config.activeModeId).name), 0);
         }
         if (opts.json)
             printJson({{QStringLiteral("ok"), true}, {QStringLiteral("recording"), true}, {QStringLiteral("wavPath"), wavPath}});
@@ -479,7 +496,7 @@ int runCli(int argc, char *argv[]) {
         Pipeline::clearRecordingState(store.recordingStatePath());
         if (config.notifyOnEvents) {
             Pipeline notifier;
-            notifier.sendNotification(QStringLiteral("Vox"), QStringLiteral("Cancelled"), true);
+            notifier.sendNotification(QStringLiteral("Vox"), QStringLiteral("Cancelled"), 3000);
         }
         if (opts.json)
             printJson({{QStringLiteral("ok"), true}, {QStringLiteral("cancelled"), true}});
@@ -497,7 +514,9 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << err << "\n";
             return 1;
         }
-        Pipeline pipeline;
+        ToolPaths tools;
+        tools.workerSocketPath = store.workerSocketPath();
+        Pipeline pipeline(tools);
         const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : false;
         PipelineResult captured;
         QObject::connect(&pipeline, &Pipeline::finished, &app, [&](const PipelineResult &res) {
@@ -548,7 +567,9 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << err << "\n";
             return 1;
         }
-        Pipeline pipeline;
+        ToolPaths tools;
+        tools.workerSocketPath = store.workerSocketPath();
+        Pipeline pipeline(tools);
         const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : false;
         PipelineResult captured;
         QObject::connect(&pipeline, &Pipeline::finished, &app, [&](const PipelineResult &res) {

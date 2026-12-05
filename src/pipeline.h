@@ -3,19 +3,24 @@
 #include "store.h"
 
 #include <QEventLoopLocker>
+#include <QLocalSocket>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <functional>
 #include <memory>
 
 struct ToolPaths {
     QString pwRecord = QStringLiteral("pw-record");
+    QString ffmpeg = QStringLiteral("ffmpeg");
     QString agy = QStringLiteral("agy");
     QString codex = QStringLiteral("codex");
     QString superwhisper = QStringLiteral("superwhisper");
     QString wlCopy = QStringLiteral("wl-copy");
     QString hyprctl = QStringLiteral("hyprctl");
     QString notifySend = QStringLiteral("notify-send");
+    QString workerSocketPath;
     bool forceHyprlandPaste = false;
 };
 
@@ -66,9 +71,10 @@ public:
                          bool doPaste = false);
 
     void deliverText(const QString &text, bool autoPaste, std::function<void()> onDone = {});
-    void sendNotification(const QString &title, const QString &body, bool transient = true) const;
+    void sendNotification(const QString &title, const QString &body, int timeoutMs = 3000) const;
 
-    // Detached CLI recording helpers.
+    // Warm worker and detached CLI recording helpers.
+    static void ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin);
     static RecordingState readRecordingState(const QString &statePath);
     static bool writeRecordingState(const QString &statePath, const RecordingState &state, QString *error = nullptr);
     static void clearRecordingState(const QString &statePath);
@@ -102,6 +108,7 @@ private:
         Mode mode;
         QString language;
         QString wavPath;
+        QString compressedAudioPath;
         QString rawText;
         QString finalText;
         QString transcriptionBackend;
@@ -114,7 +121,12 @@ private:
     };
 
     void startStage1();
+    void runStage1Agy(const QString &audioPath, bool twoStage);
     void startStage2();
+    void runAgyViaWorkerOrDirect(const QString &prompt, const QString &audioPath,
+                                 std::function<void(bool ok, const QString &text, const QString &error)> onDone);
+    void runDirectAgy(const QString &prompt, const QString &audioPath,
+                      std::function<void(bool ok, const QString &text, const QString &error)> onDone);
     void finishWithText(const QString &text);
     void failJob(const QString &error);
     void cleanupActiveProcess();
@@ -127,6 +139,7 @@ private:
     qint64 m_recordingStartedMs = 0;
     QProcess *m_recordProcess = nullptr;
     QProcess *m_activeProcess = nullptr;
+    QPointer<QLocalSocket> m_activeSocket;
     std::unique_ptr<Job> m_job;
     std::unique_ptr<QEventLoopLocker> m_locker;
 };
