@@ -5,20 +5,43 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: win
-    width: 980
-    height: 680
-    minimumWidth: 720
-    minimumHeight: 500
+    width: 1020
+    height: 700
+    minimumWidth: 740
+    minimumHeight: 520
     visible: true
     title: "Vox"
-    color: theme.background
+    color: cyberWindowBg
 
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
-    Material.background: theme.background
+    Material.background: cyberWindowBg
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+
+    // Cyberpunk storm palette adapting cleanly to both dark and light Omarchy themes.
+    readonly property color cyberPurple: "#A855F7"
+    readonly property color cyberBlue: "#38BDF8"
+    readonly property color cyberCyan: "#00E5FF"
+    readonly property color cyberWindowBg: theme.light ? theme.background : "#090A14"
+    readonly property color cyberSidebarBg: theme.light
+                                            ? Qt.rgba(0.94, 0.94, 0.97, 0.88)
+                                            : Qt.rgba(0.065, 0.07, 0.13, 0.86)
+    readonly property color cyberCardBg: theme.light
+                                         ? Qt.rgba(0.96, 0.96, 0.99, 0.84)
+                                         : Qt.rgba(0.085, 0.095, 0.17, 0.84)
+    readonly property color cyberInnerBg: theme.light
+                                          ? Qt.rgba(1.0, 1.0, 1.0, 0.72)
+                                          : Qt.rgba(0.055, 0.06, 0.115, 0.86)
+    readonly property color cyberBorder: theme.light
+                                         ? Qt.rgba(0.45, 0.35, 0.75, 0.25)
+                                         : Qt.rgba(0.62, 0.42, 0.98, 0.26)
+    readonly property color cyberHoverBg: theme.light
+                                          ? Qt.rgba(0.48, 0.35, 0.88, 0.12)
+                                          : Qt.rgba(0.55, 0.36, 0.96, 0.20)
+    readonly property int cardRadius: Math.max(8, theme.radius)
+
     property int section: 0
     property int selectedModeIndex: 0
     property bool showRawText: false
@@ -46,6 +69,13 @@ ApplicationWindow {
             if (win.selectedModeIndex >= backend.modes.length)
                 win.selectedModeIndex = Math.max(0, backend.modes.length - 1)
             win.syncModeEditor()
+        }
+    }
+
+    Connections {
+        target: theme
+        function onChanged() {
+            cloudCanopy.requestPaint()
         }
     }
 
@@ -150,72 +180,265 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
+        // Top thundercloud canopy with glowing purple/blue underside and emerging lightning bolts.
+        Canvas {
+            id: cloudCanopy
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 158
+            onWidthChanged: requestPaint()
+            onAvailableChanged: {
+                if (available)
+                    requestPaint()
+            }
+
+            onPaint: {
+                const ctx = getContext("2d")
+                const w = cloudCanopy.width
+                const h = cloudCanopy.height
+                ctx.clearRect(0, 0, w, h)
+                if (w <= 0 || h <= 0)
+                    return
+
+                // Atmospheric storm sky gradient at the top of the window.
+                const sky = ctx.createLinearGradient(0, 0, w * 0.7, h)
+                if (theme.light) {
+                    sky.addColorStop(0.0, "rgba(139, 92, 246, 0.22)")
+                    sky.addColorStop(0.5, "rgba(56, 189, 248, 0.14)")
+                    sky.addColorStop(1.0, "rgba(0, 0, 0, 0.0)")
+                } else {
+                    sky.addColorStop(0.0, "rgba(124, 58, 237, 0.34)")
+                    sky.addColorStop(0.45, "rgba(37, 99, 235, 0.24)")
+                    sky.addColorStop(1.0, "rgba(9, 10, 20, 0.0)")
+                }
+                ctx.fillStyle = sky
+                ctx.fillRect(0, 0, w, h)
+
+                // Soft glowing storm puffs billowing down from the upper border.
+                const puffs = [
+                    { x: 0.08, y: 18, rx: 145, ry: 54, col: "rgba(168, 85, 247, 0.18)" },
+                    { x: 0.25, y: 12, rx: 170, ry: 62, col: "rgba(56, 189, 248, 0.16)" },
+                    { x: 0.45, y: 20, rx: 185, ry: 58, col: "rgba(124, 58, 237, 0.20)" },
+                    { x: 0.67, y: 10, rx: 165, ry: 60, col: "rgba(37, 99, 235, 0.18)" },
+                    { x: 0.88, y: 16, rx: 160, ry: 55, col: "rgba(168, 85, 247, 0.19)" }
+                ]
+                for (let i = 0; i < puffs.length; ++i) {
+                    const pf = puffs[i]
+                    const cx = w * pf.x
+                    const rg = ctx.createRadialGradient(cx, pf.y, 8, cx, pf.y, pf.rx)
+                    rg.addColorStop(0.0, pf.col)
+                    rg.addColorStop(0.55, pf.col)
+                    rg.addColorStop(1.0, "rgba(0, 0, 0, 0.0)")
+                    ctx.save()
+                    ctx.fillStyle = rg
+                    ctx.beginPath()
+                    ctx.ellipse(cx - pf.rx, pf.y - pf.ry, pf.rx * 2, pf.ry * 2)
+                    ctx.fill()
+                    ctx.restore()
+                }
+
+                // Soft billowing cumulus storm-cloud silhouette along the top edge.
+                ctx.save()
+                ctx.beginPath()
+                ctx.moveTo(0, 0)
+                ctx.lineTo(w, 0)
+                ctx.lineTo(w, 20)
+                const puffCount = 11
+                for (let i = puffCount - 1; i >= 0; --i) {
+                    const xCenter = (w / puffCount) * (i + 0.5)
+                    const radius = (w / puffCount) * (i % 2 === 0 ? 0.62 : 0.52)
+                    const yCenter = (i % 2 === 0) ? 14 : 18
+                    ctx.arc(xCenter, yCenter, radius, 0, Math.PI, false)
+                }
+                ctx.lineTo(0, 0)
+                ctx.closePath()
+                const cloudFill = ctx.createLinearGradient(0, 0, w, 54)
+                if (theme.light) {
+                    cloudFill.addColorStop(0.0, "rgba(109, 40, 217, 0.14)")
+                    cloudFill.addColorStop(0.5, "rgba(59, 130, 246, 0.12)")
+                    cloudFill.addColorStop(1.0, "rgba(139, 92, 246, 0.14)")
+                } else {
+                    cloudFill.addColorStop(0.0, "rgba(28, 18, 58, 0.88)")
+                    cloudFill.addColorStop(0.5, "rgba(16, 26, 56, 0.84)")
+                    cloudFill.addColorStop(1.0, "rgba(30, 18, 60, 0.88)")
+                }
+                ctx.fillStyle = cloudFill
+                ctx.fill()
+                ctx.restore()
+
+                // Soft glowing neon lightning tendrils descending from the cloud.
+                function drawTendril(pts, bloom, core) {
+                    const passes = [
+                        { c: bloom, lw: 9.0, a: 0.12 },
+                        { c: bloom, lw: 3.4, a: 0.36 },
+                        { c: core, lw: 1.1, a: 0.65 }
+                    ]
+                    for (let p = 0; p < passes.length; ++p) {
+                        const pass = passes[p]
+                        ctx.save()
+                        ctx.globalAlpha = pass.a
+                        ctx.strokeStyle = pass.c
+                        ctx.lineWidth = pass.lw
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        ctx.beginPath()
+                        ctx.moveTo(pts[0][0], pts[0][1])
+                        for (let j = 1; j < pts.length; ++j)
+                            ctx.lineTo(pts[j][0], pts[j][1])
+                        ctx.stroke()
+                        ctx.restore()
+                    }
+                }
+
+                drawTendril([[w * 0.43, 28], [w * 0.422, 48], [w * 0.434, 64], [w * 0.425, 86]],
+                            "#A855F7", "#F5D0FE")
+                drawTendril([[w * 0.61, 26], [w * 0.602, 46], [w * 0.616, 62], [w * 0.606, 84]],
+                            "#38BDF8", "#ECFEFF")
+            }
+        }
+
         RowLayout {
             anchors.fill: parent
             spacing: 0
 
-            // Left navigation sidebar.
+            // Left storm-glass sidebar.
             Rectangle {
-                Layout.preferredWidth: 236
+                Layout.preferredWidth: 254
                 Layout.fillHeight: true
-                color: theme.colors.lighter_background || theme.background
+                color: win.cyberSidebarBg
+
+                // Right-side subtle neon divider line.
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    width: 1
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: win.cyberPurple }
+                        GradientStop { position: 0.5; color: win.cyberBlue }
+                        GradientStop { position: 1.0; color: "transparent" }
+                    }
+                    opacity: 0.45
+                }
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 16
+                    anchors.margins: 18
                     spacing: 14
 
+                    // Brand hero + live status pill.
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
 
-                        Label {
-                            text: "Vox"
-                            font.pixelSize: 22
-                            font.bold: true
+                        Rectangle {
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 42
+                            radius: 11
+                            color: "transparent"
+                            border.width: 1.5
+                            border.color: win.cyberPurple
+
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                source: "qrc:/vox.svg"
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                            }
                         }
 
-                        Item { Layout.fillWidth: true }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            Label {
+                                text: "VOX"
+                                font.pixelSize: 20
+                                font.bold: true
+                                font.letterSpacing: 1.5
+                            }
+                            Label {
+                                text: "STORM VOICE"
+                                font.pixelSize: 9
+                                font.bold: true
+                                font.letterSpacing: 1.2
+                                color: win.cyberBlue
+                            }
+                        }
 
                         Rectangle {
                             Layout.preferredHeight: 24
-                            Layout.preferredWidth: statusText.implicitWidth + 16
-                            radius: Math.min(4, theme.radius)
+                            Layout.preferredWidth: statusRow.implicitWidth + 14
+                            radius: Math.max(12, theme.radius)
                             color: backend.recording
-                                   ? (theme.colors.red || theme.accent)
-                                   : (backend.busy ? theme.accent : (theme.colors.selection || theme.background))
+                                   ? (theme.colors.red || win.cyberPurple)
+                                   : (backend.busy ? win.cyberBlue : win.cyberInnerBg)
+                            border.width: 1
+                            border.color: backend.recording || backend.busy ? "transparent" : win.cyberBorder
 
-                            Label {
-                                id: statusText
-                                objectName: "statusLabel"
+                            RowLayout {
+                                id: statusRow
                                 anchors.centerIn: parent
-                                text: win.phaseLabel(backend.statusPhase)
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: (backend.recording || backend.busy) ? theme.accentForeground : theme.foreground
+                                spacing: 5
+
+                                Rectangle {
+                                    Layout.preferredWidth: 6
+                                    Layout.preferredHeight: 6
+                                    radius: 3
+                                    color: backend.recording
+                                           ? "#FFFFFF"
+                                           : (backend.busy ? "#FFFFFF" : win.cyberCyan)
+                                }
+
+                                Label {
+                                    id: statusText
+                                    objectName: "statusLabel"
+                                    text: win.phaseLabel(backend.statusPhase)
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: (backend.recording || backend.busy) ? theme.accentForeground : theme.foreground
+                                }
                             }
                         }
                     }
 
-                    Button {
-                        id: recordButton
-                        objectName: "recordButton"
+                    // Neon-framed Dictate CTA button.
+                    Rectangle {
                         Layout.fillWidth: true
-                        text: backend.recording
-                              ? qsTr("Stop recording")
-                              : (backend.busy ? qsTr("Working...") : qsTr("Dictate"))
-                        highlighted: true
-                        enabled: !backend.busy
-                        Material.roundedScale: theme.radius
-                        focusPolicy: Qt.NoFocus
-                        onClicked: backend.toggleRecording()
-                        contentItem: Label {
-                            text: recordButton.text
-                            font: recordButton.font
-                            color: theme.accentForeground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
+                        Layout.preferredHeight: recordButton.implicitHeight + 4
+                        radius: Math.max(8, theme.radius + 2)
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: win.cyberPurple }
+                            GradientStop { position: 1.0; color: win.cyberBlue }
+                        }
+
+                        Button {
+                            id: recordButton
+                            objectName: "recordButton"
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            topInset: 0
+                            bottomInset: 0
+                            text: backend.recording
+                                  ? qsTr("Stop recording")
+                                  : (backend.busy ? qsTr("Working...") : qsTr("Dictate"))
+                            highlighted: true
+                            enabled: !backend.busy
+                            Material.roundedScale: theme.radius
+                            font.bold: true
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.toggleRecording()
+                            contentItem: Label {
+                                text: recordButton.text
+                                font: recordButton.font
+                                color: theme.accentForeground
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
                         }
                     }
 
@@ -228,9 +451,10 @@ ApplicationWindow {
                         onClicked: backend.cancelOperation()
                     }
 
+                    // Section navigation with neon indicator bar.
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 4
+                        spacing: 5
 
                         Repeater {
                             model: [
@@ -242,13 +466,30 @@ ApplicationWindow {
                             delegate: Rectangle {
                                 required property var modelData
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 38
-                                radius: Math.min(4, theme.radius)
-                                color: win.section === modelData.index ? (theme.colors.selection || theme.accent) : "transparent"
+                                Layout.preferredHeight: 40
+                                radius: Math.max(6, theme.radius)
+                                color: win.section === modelData.index ? win.cyberHoverBg : "transparent"
+                                border.width: win.section === modelData.index ? 1 : 0
+                                border.color: win.cyberBorder
+
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    anchors.topMargin: 8
+                                    anchors.bottomMargin: 8
+                                    width: 3
+                                    radius: 2
+                                    visible: win.section === modelData.index
+                                    gradient: Gradient {
+                                        GradientStop { position: 0.0; color: win.cyberPurple }
+                                        GradientStop { position: 1.0; color: win.cyberCyan }
+                                    }
+                                }
 
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 12
+                                    anchors.leftMargin: 14
                                     anchors.rightMargin: 12
 
                                     Label {
@@ -258,11 +499,22 @@ ApplicationWindow {
                                         elide: Text.ElideRight
                                     }
 
-                                    Label {
+                                    Rectangle {
                                         visible: modelData.badge !== ""
-                                        text: modelData.badge
-                                        font.pixelSize: 12
-                                        color: theme.colors.muted || theme.foreground
+                                        Layout.preferredHeight: 20
+                                        Layout.preferredWidth: badgeLbl.implicitWidth + 12
+                                        radius: 10
+                                        color: win.cyberInnerBg
+                                        border.width: 1
+                                        border.color: win.cyberBorder
+
+                                        Label {
+                                            id: badgeLbl
+                                            anchors.centerIn: parent
+                                            text: modelData.badge
+                                            font.pixelSize: 11
+                                            color: win.cyberBlue
+                                        }
                                     }
                                 }
 
@@ -276,24 +528,39 @@ ApplicationWindow {
 
                     Item { Layout.fillHeight: true }
 
-                    // Active pipeline summary card.
+                    // Storm-glass telemetry card.
                     Rectangle {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: summaryColumn.implicitHeight + 24
-                        radius: theme.radius
-                        color: theme.background
-                        border.color: theme.colors.selection || theme.foreground
+                        Layout.preferredHeight: summaryColumn.implicitHeight + 28
+                        radius: win.cardRadius
+                        color: win.cyberCardBg
+                        border.width: 1
+                        border.color: win.cyberBorder
+
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            height: 2
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                GradientStop { position: 1.0; color: win.cyberCyan }
+                            }
+                        }
 
                         ColumnLayout {
                             id: summaryColumn
                             anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 6
+                            anchors.margins: 14
+                            spacing: 5
 
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Active mode")
-                                font.pixelSize: 11
+                                font.pixelSize: 10
                                 color: theme.colors.muted || theme.foreground
                             }
                             Label {
@@ -307,7 +574,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Language")
-                                font.pixelSize: 11
+                                font.pixelSize: 10
                                 color: theme.colors.muted || theme.foreground
                             }
                             Label {
@@ -319,12 +586,14 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Pipeline")
-                                font.pixelSize: 11
+                                font.pixelSize: 10
                                 color: theme.colors.muted || theme.foreground
                             }
                             Label {
                                 Layout.fillWidth: true
                                 text: win.pipelineSummary()
+                                font.bold: true
+                                color: win.cyberBlue
                                 elide: Text.ElideRight
                             }
 
@@ -332,7 +601,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 text: qsTr("Hotkey: %1").arg(backend.shortcutHint)
                                 font.pixelSize: 11
-                                color: theme.accent
+                                color: win.cyberPurple
                                 elide: Text.ElideRight
                             }
                         }
@@ -353,7 +622,7 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 24
-                        spacing: 16
+                        spacing: 14
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -389,14 +658,28 @@ ApplicationWindow {
                             }
                         }
 
+                        // Glowing horizon hairline.
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 2
+                            opacity: 0.65
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                GradientStop { position: 0.45; color: win.cyberBlue }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
+                        }
+
                         // Error banner.
                         Rectangle {
                             Layout.fillWidth: true
                             visible: backend.errorMessage !== ""
                             Layout.preferredHeight: errorRow.implicitHeight + 16
-                            radius: theme.radius
-                            color: theme.colors.lighter_background || theme.background
-                            border.color: theme.colors.red || theme.accent
+                            radius: win.cardRadius
+                            color: win.cyberCardBg
+                            border.width: 1
+                            border.color: theme.colors.red || win.cyberPurple
 
                             RowLayout {
                                 id: errorRow
@@ -420,7 +703,7 @@ ApplicationWindow {
                             }
                         }
 
-                        // Empty state when no dictations exist yet.
+                        // Hero lightning-cloud empty state.
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -428,14 +711,47 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                width: Math.min(parent.width - 48, 440)
-                                spacing: 12
+                                width: Math.min(parent.width - 48, 460)
+                                spacing: 14
+
+                                Item {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.preferredWidth: 118
+                                    Layout.preferredHeight: 118
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 116
+                                        height: 116
+                                        radius: 58
+                                        color: Qt.rgba(0.66, 0.33, 0.97, 0.14)
+                                        border.width: 1
+                                        border.color: Qt.rgba(0.22, 0.74, 0.97, 0.32)
+                                    }
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 96
+                                        height: 96
+                                        radius: 48
+                                        color: Qt.rgba(0.22, 0.74, 0.97, 0.12)
+                                    }
+
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 82
+                                        height: 82
+                                        source: "qrc:/vox.svg"
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                    }
+                                }
 
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     text: qsTr("No dictations yet")
-                                    font.pixelSize: 18
+                                    font.pixelSize: 20
                                     font.bold: true
                                 }
 
@@ -458,10 +774,12 @@ ApplicationWindow {
                             spacing: 16
 
                             Rectangle {
-                                Layout.preferredWidth: 270
+                                Layout.preferredWidth: 280
                                 Layout.fillHeight: true
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
 
                                 ListView {
                                     id: historyList
@@ -469,7 +787,7 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.margins: 8
                                     clip: true
-                                    spacing: 4
+                                    spacing: 5
                                     model: backend.history
                                     currentIndex: backend.selectedHistoryIndex
 
@@ -477,16 +795,36 @@ ApplicationWindow {
                                         required property int index
                                         required property var modelData
                                         width: ListView.view.width
-                                        height: 62
-                                        radius: Math.min(4, theme.radius)
+                                        height: 64
+                                        radius: Math.max(6, theme.radius)
                                         color: backend.selectedHistoryIndex === index
-                                               ? (theme.colors.selection || theme.accent)
+                                               ? win.cyberHoverBg
                                                : "transparent"
+                                        border.width: backend.selectedHistoryIndex === index ? 1 : 0
+                                        border.color: win.cyberBorder
+
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.topMargin: 10
+                                            anchors.bottomMargin: 10
+                                            width: 3
+                                            radius: 2
+                                            visible: backend.selectedHistoryIndex === index
+                                            gradient: Gradient {
+                                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                                GradientStop { position: 1.0; color: win.cyberCyan }
+                                            }
+                                        }
 
                                         ColumnLayout {
                                             anchors.fill: parent
-                                            anchors.margins: 10
-                                            spacing: 2
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 10
+                                            anchors.topMargin: 8
+                                            anchors.bottomMargin: 8
+                                            spacing: 3
 
                                             Label {
                                                 Layout.fillWidth: true
@@ -512,7 +850,8 @@ ApplicationWindow {
                                                           ? modelData.postProcessBackend
                                                           : (modelData.transcriptionBackend || "")
                                                     font.pixelSize: 11
-                                                    color: theme.accent
+                                                    font.bold: true
+                                                    color: win.cyberBlue
                                                 }
                                             }
                                         }
@@ -528,12 +867,28 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
+
+                                Rectangle {
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 14
+                                    height: 2
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0.0; color: win.cyberPurple }
+                                        GradientStop { position: 1.0; color: win.cyberCyan }
+                                    }
+                                }
 
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 16
+                                    anchors.margins: 18
                                     spacing: 12
                                     visible: win.selectedHistoryItem !== null
 
@@ -640,7 +995,7 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 24
-                        spacing: 16
+                        spacing: 14
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -679,6 +1034,18 @@ ApplicationWindow {
                             }
                         }
 
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 2
+                            opacity: 0.65
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                GradientStop { position: 0.45; color: win.cyberBlue }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -687,8 +1054,10 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.preferredWidth: 260
                                 Layout.fillHeight: true
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
 
                                 ListView {
                                     anchors.fill: parent
@@ -702,10 +1071,10 @@ ApplicationWindow {
                                         required property var modelData
                                         width: ListView.view.width
                                         height: 44
-                                        radius: Math.min(4, theme.radius)
-                                        color: win.selectedModeIndex === index
-                                               ? (theme.colors.selection || theme.accent)
-                                               : "transparent"
+                                        radius: Math.max(6, theme.radius)
+                                        color: win.selectedModeIndex === index ? win.cyberHoverBg : "transparent"
+                                        border.width: win.selectedModeIndex === index ? 1 : 0
+                                        border.color: win.cyberBorder
 
                                         RowLayout {
                                             anchors.fill: parent
@@ -724,7 +1093,7 @@ ApplicationWindow {
                                                 visible: modelData.active
                                                 text: qsTr("Active")
                                                 font.pixelSize: 11
-                                                color: theme.accent
+                                                color: win.cyberCyan
                                                 font.bold: true
                                             }
                                         }
@@ -741,12 +1110,14 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
 
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 16
+                                    anchors.margins: 18
                                     spacing: 12
                                     visible: win.selectedModeItem !== null
 
@@ -845,7 +1216,7 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 24
-                        spacing: 16
+                        spacing: 14
 
                         Label {
                             Layout.fillWidth: true
@@ -853,6 +1224,18 @@ ApplicationWindow {
                             font.pixelSize: 22
                             font.bold: true
                             elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 2
+                            opacity: 0.65
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: win.cyberPurple }
+                                GradientStop { position: 0.45; color: win.cyberBlue }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
                         }
 
                         RowLayout {
@@ -864,8 +1247,10 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
 
                                 ColumnLayout {
                                     anchors.fill: parent
@@ -876,6 +1261,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         text: qsTr("Recognized terms")
                                         font.bold: true
+                                        color: win.cyberBlue
                                     }
 
                                     Label {
@@ -930,15 +1316,17 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         clip: true
-                                        spacing: 4
+                                        spacing: 5
                                         model: backend.vocabularyTerms
 
                                         delegate: Rectangle {
                                             required property string modelData
                                             width: ListView.view.width
                                             height: 44
-                                            radius: Math.min(4, theme.radius)
-                                            color: theme.background
+                                            radius: Math.max(6, theme.radius)
+                                            color: win.cyberInnerBg
+                                            border.width: 1
+                                            border.color: win.cyberBorder
 
                                             RowLayout {
                                                 anchors.fill: parent
@@ -967,8 +1355,10 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
 
                                 ColumnLayout {
                                     anchors.fill: parent
@@ -979,6 +1369,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         text: qsTr("Word replacements")
                                         font.bold: true
+                                        color: win.cyberPurple
                                     }
 
                                     Label {
@@ -1047,7 +1438,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         clip: true
-                                        spacing: 4
+                                        spacing: 5
                                         model: backend.replacements
 
                                         delegate: Rectangle {
@@ -1055,8 +1446,10 @@ ApplicationWindow {
                                             required property var modelData
                                             width: ListView.view.width
                                             height: 44
-                                            radius: Math.min(4, theme.radius)
-                                            color: theme.background
+                                            radius: Math.max(6, theme.radius)
+                                            color: win.cyberInnerBg
+                                            border.width: 1
+                                            border.color: win.cyberBorder
 
                                             RowLayout {
                                                 anchors.fill: parent
@@ -1095,7 +1488,7 @@ ApplicationWindow {
 
                         ColumnLayout {
                             width: parent.width
-                            spacing: 16
+                            spacing: 14
 
                             Label {
                                 Layout.fillWidth: true
@@ -1105,23 +1498,52 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                             }
 
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 2
+                                opacity: 0.65
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0.0; color: win.cyberPurple }
+                                    GradientStop { position: 0.45; color: win.cyberBlue }
+                                    GradientStop { position: 1.0; color: "transparent" }
+                                }
+                            }
+
                             // Language & Backends card.
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: backendSettingsCol.implicitHeight + 32
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                Layout.preferredHeight: backendSettingsCol.implicitHeight + 36
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
+
+                                Rectangle {
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 14
+                                    height: 2
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0.0; color: win.cyberPurple }
+                                        GradientStop { position: 1.0; color: win.cyberCyan }
+                                    }
+                                }
 
                                 ColumnLayout {
                                     id: backendSettingsCol
                                     anchors.fill: parent
-                                    anchors.margins: 16
+                                    anchors.margins: 18
                                     spacing: 12
 
                                     Label {
                                         Layout.fillWidth: true
                                         text: qsTr("Backends & Language")
                                         font.bold: true
+                                        color: win.cyberBlue
                                     }
 
                                     RowLayout {
@@ -1342,20 +1764,23 @@ ApplicationWindow {
                             // Behavior & Shortcuts card.
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: behaviorCol.implicitHeight + 32
-                                radius: theme.radius
-                                color: theme.colors.lighter_background || theme.background
+                                Layout.preferredHeight: behaviorCol.implicitHeight + 36
+                                radius: win.cardRadius
+                                color: win.cyberCardBg
+                                border.width: 1
+                                border.color: win.cyberBorder
 
                                 ColumnLayout {
                                     id: behaviorCol
                                     anchors.fill: parent
-                                    anchors.margins: 16
+                                    anchors.margins: 18
                                     spacing: 10
 
                                     Label {
                                         Layout.fillWidth: true
                                         text: qsTr("Delivery & Shortcuts")
                                         font.bold: true
+                                        color: win.cyberPurple
                                     }
 
                                     Switch {
@@ -1405,9 +1830,24 @@ ApplicationWindow {
         focus: true
         padding: 24
         background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection || theme.foreground
-            radius: theme.radius
+            color: win.cyberWindowBg
+            border.color: win.cyberPurple
+            border.width: 1
+            radius: win.cardRadius
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                height: 2
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: win.cyberPurple }
+                    GradientStop { position: 1.0; color: win.cyberCyan }
+                }
+            }
         }
 
         ColumnLayout {
@@ -1438,7 +1878,7 @@ ApplicationWindow {
                     Label {
                         Layout.preferredWidth: 130
                         text: modelData.keys
-                        color: theme.accent
+                        color: win.cyberBlue
                         font.bold: true
                     }
                     Label { text: modelData.action }
@@ -1456,9 +1896,10 @@ ApplicationWindow {
         title: qsTr("New Mode")
         Material.roundedScale: theme.radius
         background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection || theme.foreground
-            radius: theme.radius
+            color: win.cyberWindowBg
+            border.color: win.cyberPurple
+            border.width: 1
+            radius: win.cardRadius
         }
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
@@ -1504,9 +1945,10 @@ ApplicationWindow {
         title: qsTr("Re-run Dictation")
         Material.roundedScale: theme.radius
         background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection || theme.foreground
-            radius: theme.radius
+            color: win.cyberWindowBg
+            border.color: win.cyberPurple
+            border.width: 1
+            radius: win.cardRadius
         }
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: rerunModeCombo.forceActiveFocus()
@@ -1563,9 +2005,10 @@ ApplicationWindow {
         title: qsTr("Test Prompt Pipeline")
         Material.roundedScale: theme.radius
         background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection || theme.foreground
-            radius: theme.radius
+            color: win.cyberWindowBg
+            border.color: win.cyberPurple
+            border.width: 1
+            radius: win.cardRadius
         }
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: testInput.forceActiveFocus()
