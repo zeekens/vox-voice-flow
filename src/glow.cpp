@@ -31,12 +31,19 @@
 #endif
 
 GlowController::GlowController(const QString &initialPhase, const QString &modeName, const QString &message,
-                               double glowIntensity, QObject *parent)
+                               double glowIntensity, double glowInset, double glowCornerRadius,
+                               double glowBorderScale, double glowOrbitSpeed, int glowFadeMs,
+                               QObject *parent)
     : QObject(parent),
       m_phase(initialPhase),
       m_modeName(modeName),
       m_message(message),
-      m_glowIntensity(qBound(0.10, glowIntensity, 1.00)) {}
+      m_glowIntensity(qBound(0.10, glowIntensity, 1.00)),
+      m_glowInset(qBound(0.0, glowInset, 40.0)),
+      m_glowCornerRadius(qBound(0.0, glowCornerRadius, 120.0)),
+      m_glowBorderScale(qBound(0.30, glowBorderScale, 1.30)),
+      m_glowOrbitSpeed(qBound(0.05, glowOrbitSpeed, 1.50)),
+      m_glowFadeMs(qBound(200, glowFadeMs, 2500)) {}
 
 void GlowController::setPhase(const QString &phase) {
     if (m_phase == phase)
@@ -65,6 +72,46 @@ void GlowController::setGlowIntensity(double intensity) {
         return;
     m_glowIntensity = clamped;
     emit glowIntensityChanged();
+}
+
+void GlowController::setGlowInset(double inset) {
+    const double clamped = qBound(0.0, inset, 40.0);
+    if (qFuzzyCompare(1.0 + m_glowInset, 1.0 + clamped))
+        return;
+    m_glowInset = clamped;
+    emit glowInsetChanged();
+}
+
+void GlowController::setGlowCornerRadius(double radius) {
+    const double clamped = qBound(0.0, radius, 120.0);
+    if (qFuzzyCompare(1.0 + m_glowCornerRadius, 1.0 + clamped))
+        return;
+    m_glowCornerRadius = clamped;
+    emit glowCornerRadiusChanged();
+}
+
+void GlowController::setGlowBorderScale(double scale) {
+    const double clamped = qBound(0.30, scale, 1.30);
+    if (qFuzzyCompare(1.0 + m_glowBorderScale, 1.0 + clamped))
+        return;
+    m_glowBorderScale = clamped;
+    emit glowBorderScaleChanged();
+}
+
+void GlowController::setGlowOrbitSpeed(double speed) {
+    const double clamped = qBound(0.05, speed, 1.50);
+    if (qFuzzyCompare(1.0 + m_glowOrbitSpeed, 1.0 + clamped))
+        return;
+    m_glowOrbitSpeed = clamped;
+    emit glowOrbitSpeedChanged();
+}
+
+void GlowController::setGlowFadeMs(int fadeMs) {
+    const int clamped = qBound(200, fadeMs, 2500);
+    if (m_glowFadeMs == clamped)
+        return;
+    m_glowFadeMs = clamped;
+    emit glowFadeMsChanged();
 }
 
 void GlowController::notifyFadeOutFinished() {
@@ -96,6 +143,12 @@ int runGlowOverlay(int argc, char *argv[]) {
     bool hasModeArg = false;
     QString message;
     double glowIntensity = config.glowIntensity;
+    double glowInset = config.glowInset;
+    double glowCornerRadius = config.glowCornerRadius;
+    double glowBorderScale = config.glowBorderScale;
+    double glowOrbitSpeed = config.glowOrbitSpeed;
+    int glowFadeMs = config.glowFadeMs;
+    bool previewMode = false;
     int timeoutMs = 0;
     int idleTimeoutMs = 600000;
 
@@ -110,6 +163,18 @@ int runGlowOverlay(int argc, char *argv[]) {
             message = args[++i];
         else if (args[i] == QLatin1String("--intensity") && i + 1 < args.size())
             glowIntensity = qBound(0.10, args[++i].toDouble(), 1.00);
+        else if (args[i] == QLatin1String("--inset") && i + 1 < args.size())
+            glowInset = qBound(0.0, args[++i].toDouble(), 40.0);
+        else if (args[i] == QLatin1String("--corner") && i + 1 < args.size())
+            glowCornerRadius = qBound(0.0, args[++i].toDouble(), 120.0);
+        else if (args[i] == QLatin1String("--border-scale") && i + 1 < args.size())
+            glowBorderScale = qBound(0.30, args[++i].toDouble(), 1.30);
+        else if (args[i] == QLatin1String("--orbit-speed") && i + 1 < args.size())
+            glowOrbitSpeed = qBound(0.05, args[++i].toDouble(), 1.50);
+        else if (args[i] == QLatin1String("--fade-ms") && i + 1 < args.size())
+            glowFadeMs = qBound(200, args[++i].toInt(), 2500);
+        else if (args[i] == QLatin1String("--preview"))
+            previewMode = true;
         else if (args[i] == QLatin1String("--timeout") && i + 1 < args.size())
             timeoutMs = qMax(0, args[++i].toInt());
         else if (args[i] == QLatin1String("--idle-timeout") && i + 1 < args.size())
@@ -137,6 +202,13 @@ int runGlowOverlay(int argc, char *argv[]) {
             if (hasModeArg)
                 req.insert(QStringLiteral("mode"), modeName);
             req.insert(QStringLiteral("intensity"), glowIntensity);
+            req.insert(QStringLiteral("inset"), glowInset);
+            req.insert(QStringLiteral("cornerRadius"), glowCornerRadius);
+            req.insert(QStringLiteral("borderScale"), glowBorderScale);
+            req.insert(QStringLiteral("orbitSpeed"), glowOrbitSpeed);
+            req.insert(QStringLiteral("fadeMs"), glowFadeMs);
+            if (previewMode)
+                req.insert(QStringLiteral("preview"), true);
             if (!message.isEmpty())
                 req.insert(QStringLiteral("message"), message);
             if (timeoutMs > 0)
@@ -169,7 +241,8 @@ int runGlowOverlay(int argc, char *argv[]) {
         }
     }
 
-    GlowController controller(initialPhase, modeName, message, glowIntensity);
+    GlowController controller(initialPhase, modeName, message, glowIntensity, glowInset, glowCornerRadius,
+                              glowBorderScale, glowOrbitSpeed, glowFadeMs);
 
     QSurfaceFormat fmt;
     fmt.setAlphaBufferSize(8);
@@ -204,6 +277,9 @@ int runGlowOverlay(int argc, char *argv[]) {
     auto *stormItem = new StormItem();
     stormItem->setPreviewBackdrop(screenshotMode);
     stormItem->setLightningStrength(static_cast<float>(glowIntensity));
+    stormItem->setInset(static_cast<float>(glowInset));
+    stormItem->setCornerRadius(static_cast<float>(glowCornerRadius));
+    stormItem->setBorderScale(static_cast<float>(glowBorderScale));
 
     view.rootContext()->setContextProperty(QStringLiteral("glow"), &controller);
     view.rootContext()->setContextProperty(QStringLiteral("storm"), stormItem);
@@ -276,6 +352,7 @@ int runGlowOverlay(int argc, char *argv[]) {
             performHide();
             return;
         }
+        hideFallbackTimer.setInterval(qMax(400, controller.glowFadeMs() + 250));
         controller.setPhase(QStringLiteral("hidden"));
         hideFallbackTimer.start();
     };
@@ -287,9 +364,20 @@ int runGlowOverlay(int argc, char *argv[]) {
     });
 
     auto applyStateUpdate = [&](const QString &cmd, const QString &mode, const QString &msg,
-                                double inten, int hideAfterMs) {
+                                double inten, double inset, double cornerR, double borderScale,
+                                double orbitSpeed, int fadeMs, bool preview, int hideAfterMs) {
         if (inten > 0.0)
             controller.setGlowIntensity(inten);
+        if (inset >= 0.0)
+            controller.setGlowInset(inset);
+        if (cornerR >= 0.0)
+            controller.setGlowCornerRadius(cornerR);
+        if (borderScale > 0.0)
+            controller.setGlowBorderScale(borderScale);
+        if (orbitSpeed > 0.0)
+            controller.setGlowOrbitSpeed(orbitSpeed);
+        if (fadeMs > 0)
+            controller.setGlowFadeMs(fadeMs);
         if (!mode.isEmpty())
             controller.setModeName(mode);
 
@@ -307,8 +395,10 @@ int runGlowOverlay(int argc, char *argv[]) {
             controller.setPhase(cmd);
             if (!view.isVisible())
                 view.show();
-            if (!screenshotMode) {
-                const int dur = hideAfterMs > 0 ? hideAfterMs : (cmd == QLatin1String("error") ? 4500 : 2800);
+            if (preview) {
+                autoHideTimer.stop();
+            } else if (!screenshotMode) {
+                const int dur = hideAfterMs > 0 ? hideAfterMs : (cmd == QLatin1String("error") ? 4500 : 1100);
                 autoHideTimer.start(dur);
             }
             return;
@@ -331,8 +421,8 @@ int runGlowOverlay(int argc, char *argv[]) {
             idleExitTimer.start();
         } else {
             safetyTimer.start();
-            if (initialPhase == QLatin1String("done") || initialPhase == QLatin1String("error")) {
-                const int dur = timeoutMs > 0 ? timeoutMs : (initialPhase == QLatin1String("error") ? 4500 : 2800);
+            if (!previewMode && (initialPhase == QLatin1String("done") || initialPhase == QLatin1String("error"))) {
+                const int dur = timeoutMs > 0 ? timeoutMs : (initialPhase == QLatin1String("error") ? 4500 : 1100);
                 autoHideTimer.start(dur);
             }
         }
@@ -373,6 +463,12 @@ int runGlowOverlay(int argc, char *argv[]) {
                                 obj.value(QStringLiteral("mode")).toString().trimmed(),
                                 obj.value(QStringLiteral("message")).toString().trimmed(),
                                 obj.value(QStringLiteral("intensity")).toDouble(-1.0),
+                                obj.value(QStringLiteral("inset")).toDouble(-1.0),
+                                obj.value(QStringLiteral("cornerRadius")).toDouble(-1.0),
+                                obj.value(QStringLiteral("borderScale")).toDouble(-1.0),
+                                obj.value(QStringLiteral("orbitSpeed")).toDouble(-1.0),
+                                obj.value(QStringLiteral("fadeMs")).toInt(-1),
+                                obj.value(QStringLiteral("preview")).toBool(false),
                                 obj.value(QStringLiteral("timeoutMs")).toInt(0));
                         }
                     } else {
@@ -380,7 +476,7 @@ int runGlowOverlay(int argc, char *argv[]) {
                         const qsizetype sep = line.indexOf(QLatin1Char('\t'));
                         const QString cmd = sep >= 0 ? line.left(sep).trimmed() : line;
                         const QString mode = sep >= 0 ? line.mid(sep + 1).trimmed() : QString();
-                        applyStateUpdate(cmd, mode, {}, -1.0, 0);
+                        applyStateUpdate(cmd, mode, {}, -1.0, -1.0, -1.0, -1.0, -1.0, -1, false, 0);
                     }
                     client->disconnectFromServer();
                 });

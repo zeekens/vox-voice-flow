@@ -1043,7 +1043,7 @@ private slots:
 
         QSignalSpy fadeSpy(&controller, &GlowController::fadeOutFinished);
         controller.setPhase(QStringLiteral("hidden"));
-        QTRY_COMPARE_WITH_TIMEOUT(fadeSpy.count(), 1, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(fadeSpy.count(), 1, 2500);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
@@ -1172,7 +1172,8 @@ private slots:
 
     void isRecordingProcessAliveChecksCmdline() {
         QProcess proc;
-        proc.start(QStringLiteral("sleep"), {QStringLiteral("5"), QStringLiteral("/tmp/actual-vox-test.wav")});
+        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 5"), QStringLiteral("sh"),
+                                          QStringLiteral("/tmp/actual-vox-test.wav")});
         QVERIFY(proc.waitForStarted(2000));
 
         RecordingState mismatch;
@@ -1187,6 +1188,173 @@ private slots:
 
         proc.terminate();
         proc.waitForFinished(2000);
+    }
+
+    void storePersistsGlowAndGeminiSettings() {
+        QTemporaryDir dir;
+        Store store(dir.path() + QStringLiteral("/cfg"), dir.path() + QStringLiteral("/data"),
+                    dir.path() + QStringLiteral("/run"));
+
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = QStringLiteral("gemini");
+        cfg.postProcessBackend = QStringLiteral("gemini");
+        cfg.geminiApiKey = QStringLiteral("AIzaSyTestKey123");
+        cfg.geminiModel = QStringLiteral("gemini-2.5-pro");
+        cfg.glowInset = 8.0;
+        cfg.glowCornerRadius = 30.0;
+        cfg.glowBorderScale = 0.50;
+        cfg.glowOrbitSpeed = 0.45;
+        cfg.glowFadeMs = 1350;
+
+        QString err;
+        QVERIFY2(store.saveConfig(cfg, &err), qPrintable(err));
+
+        const QFileDevice::Permissions perms = QFileInfo(store.configPath()).permissions();
+        QVERIFY((perms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther
+                          | QFileDevice::WriteOther))
+                == 0);
+
+        const AppConfig loaded = store.loadConfig();
+        QCOMPARE(loaded.transcriptionBackend, QStringLiteral("gemini"));
+        QCOMPARE(loaded.postProcessBackend, QStringLiteral("gemini"));
+        QCOMPARE(loaded.geminiApiKey, QStringLiteral("AIzaSyTestKey123"));
+        QCOMPARE(loaded.geminiModel, QStringLiteral("gemini-2.5-pro"));
+        QCOMPARE(loaded.glowInset, 8.0);
+        QCOMPARE(loaded.glowCornerRadius, 30.0);
+        QCOMPARE(loaded.glowBorderScale, 0.50);
+        QCOMPARE(loaded.glowOrbitSpeed, 0.45);
+        QCOMPARE(loaded.glowFadeMs, 1350);
+    }
+
+    void filterAndSortOpenAiVoiceModelsPrioritizesStt() {
+        QCOMPARE(Pipeline::openAiModelsEndpointFromBase(QStringLiteral("https://api.openai.com/v1/audio/transcriptions"))
+                     .toString(),
+                 QStringLiteral("https://api.openai.com/v1/models"));
+        QCOMPARE(Pipeline::openAiModelsEndpointFromBase(QStringLiteral("https://proxy.example/v1/audio/translations/"))
+                     .toString(),
+                 QStringLiteral("https://proxy.example/v1/models"));
+
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            R"({"data":[
+                {"id":"gpt-4o"},
+                {"id":"tts-1"},
+                {"id":"gpt-4o-mini-tts"},
+                {"id":"whisper-1"},
+                {"id":"gpt-4o-mini-transcribe"},
+                {"id":"gpt-4o-transcribe"},
+                {"id":"custom-audio-preview"}
+            ]})");
+        const QStringList models = Pipeline::filterAndSortOpenAiVoiceModels(doc, QStringLiteral("whisper-1"));
+        QCOMPARE(models.first(), QStringLiteral("gpt-4o-transcribe"));
+        QVERIFY(models.contains(QStringLiteral("gpt-4o-mini-transcribe")));
+        QVERIFY(models.contains(QStringLiteral("whisper-1")));
+        QVERIFY(models.contains(QStringLiteral("custom-audio-preview")));
+        QVERIFY(!models.contains(QStringLiteral("tts-1")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-tts")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o")));
+
+        // Custom proxy with non-standard model IDs falls back to returning all models.
+        const QJsonDocument customDoc = QJsonDocument::fromJson(R"({"data":[{"id":"my-model-v2"},{"id":"b-model"}]})");
+        const QStringList customModels = Pipeline::filterAndSortOpenAiVoiceModels(customDoc);
+        QCOMPARE(customModels, QStringList({QStringLiteral("b-model"), QStringLiteral("my-model-v2")}));
+    }
+
+    void filterAndSortGeminiModelsPrioritizesFlash() {
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            R"({"models":[
+                {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+                {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/imagen-3.0-generate-002","supportedGenerationMethods":["predict"]}
+            ]})");
+        const QStringList models = Pipeline::filterAndSortGeminiModels(doc);
+        QCOMPARE(models, QStringList({QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.0-flash"),
+                                      QStringLiteral("gemini-2.5-flash-lite"), QStringLiteral("gemini-2.5-pro")}));
+    }
+
+    void pipelineGeminiCombinedAndStage2AndUsage() {
+        QTemporaryDir dir;
+        const QString wav = dir.filePath(QStringLiteral("clip.wav"));
+        QVERIFY(write(wav, fakeWavBytes()));
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        QList<QByteArray> capturedRequests;
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                struct HttpReqState {
+                    QByteArray buf;
+                    bool responded = false;
+                };
+                auto state = std::make_shared<HttpReqState>();
+                connect(sock, &QTcpSocket::readyRead, sock, [&, sock, state]() {
+                    if (state->responded)
+                        return;
+                    state->buf.append(sock->readAll());
+                    const qsizetype hdrEnd = state->buf.indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QByteArray hdrs = state->buf.left(hdrEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : hdrs.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            contentLen = line.mid(15).trimmed().toInt();
+                    }
+                    if (state->buf.size() < hdrEnd + 4 + contentLen)
+                        return;
+                    state->responded = true;
+                    capturedRequests.append(state->buf);
+
+                    const bool isAudio = state->buf.contains("\"inlineData\"");
+                    const QByteArray jsonBody = isAudio
+                        ? QByteArray(R"({"candidates":[{"content":{"parts":[{"text":"Raw spoken text."}]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":12,"totalTokenCount":132,"promptTokensDetails":[{"modality":"AUDIO","tokenCount":90},{"modality":"TEXT","tokenCount":30}]}})")
+                        : QByteArray(R"({"candidates":[{"content":{"parts":[{"text":"Polished Gemini text."}]}}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":8,"totalTokenCount":48}})");
+
+                    const QByteArray httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                                + QByteArray::number(jsonBody.size()) + "\r\nConnection: close\r\n\r\n"
+                                                + jsonBody;
+                    sock->write(httpResp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        ToolPaths tools;
+        tools.ffmpeg.clear();
+        tools.geminiBaseUrl = QStringLiteral("http://127.0.0.1:%1/v1beta").arg(server.serverPort());
+
+        Pipeline pipeline(tools);
+        QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
+
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = QStringLiteral("gemini");
+        cfg.postProcessBackend = QStringLiteral("gemini");
+        cfg.geminiApiKey = QStringLiteral("AIzaUnitTestKey");
+        cfg.geminiModel = QStringLiteral("gemini-2.5-flash");
+
+        pipeline.runAudioPipeline(wav, cfg, QStringLiteral("clean"), QStringLiteral("en"), false, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+
+        const PipelineResult res = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY2(res.ok, qPrintable(res.error));
+        QCOMPARE(res.rawText, QStringLiteral("Raw spoken text."));
+        QCOMPARE(res.finalText, QStringLiteral("Polished Gemini text."));
+        QCOMPARE(res.usages.size(), 2);
+        QCOMPARE(res.usages[0].backend, QStringLiteral("gemini"));
+        QCOMPARE(res.usages[0].audioInputTokens, 90);
+        QCOMPARE(res.usages[0].textInputTokens, 30);
+        QCOMPARE(res.usages[0].outputTokens, 12);
+        QCOMPARE(res.usages[1].totalTokens, 48);
+        QCOMPARE(capturedRequests.size(), 2);
+        QVERIFY2(capturedRequests[0].toLower().contains("x-goog-api-key: aizaunittestkey"),
+                 capturedRequests[0].left(500).constData());
+        QVERIFY(capturedRequests[0].contains("\"audio/wav\""));
     }
 };
 

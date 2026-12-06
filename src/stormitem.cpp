@@ -38,6 +38,11 @@ uniform float u_cloudExpand;
 uniform float u_borderEnergy;
 uniform float u_errorMix;
 uniform float u_previewBackdrop;
+uniform float u_inset;
+uniform float u_cornerRadius;
+uniform float u_borderScale;
+uniform float u_orbitAngle;
+uniform float u_connectMix;
 
 // Rotated 2D quintic gradient noise + FBM (no axis-aligned grid artifacts or sine loops).
 vec2 hashGrad(vec2 p) {
@@ -128,12 +133,13 @@ void main() {
     vec2 px = vec2(v_uv.x, 1.0 - v_uv.y) * logicalSize;
 
     // 1. Unified SDF: rounded screen aperture fused into a top storm cloud hanging well below the 32px Mac notch.
-    float inset = 22.0;
-    float cornerR = min(98.0, min(logicalSize.x, logicalSize.y) * 0.18);
+    float inset = clamp(u_inset, 0.0, 60.0);
+    float cornerR = min(clamp(u_cornerRadius, 0.0, 140.0), min(logicalSize.x, logicalSize.y) * 0.25);
+    float bs = clamp(u_borderScale, 0.25, 1.50);
     float dAperture = -sdRoundedBox(px - logicalSize * 0.5, max(logicalSize * 0.5 - vec2(inset), vec2(24.0)), cornerR);
 
     float edgeDist = min(min(px.x, logicalSize.x - px.x), min(px.y, logicalSize.y - px.y));
-    float outerFeather = smoothstep(0.0, 14.0, edgeDist);
+    float outerFeather = smoothstep(0.0, max(4.0, 12.0 * bs), edgeDist);
 
     vec2 cp = vec2(px.x - logicalSize.x * 0.5, px.y);
     float cw = mix(1.0, 1.50, u_cloudExpand);
@@ -151,14 +157,13 @@ void main() {
 
     float dBase = smin(dAperture, dCloud, 52.0);
 
-    // Fast interior early-out (>82% of inner workspace stays crisp and zero-cost).
-    if (dBase > 165.0 && u_previewBackdrop < 0.5) {
+    // Fast interior early-out (>85% of inner workspace stays crisp and zero-cost).
+    if (dBase > max(120.0, 165.0 * bs) && u_previewBackdrop < 0.5) {
         fragColor = vec4(0.0);
         return;
     }
 
-    float speed = mix(0.85, 1.65, u_phase);
-    float t = u_time * speed;
+    float t = u_time;
     vec2 q = px * 0.0042;
     float boltPower = clamp(u_lightningStrength, 0.05, 1.2) * clamp(u_borderEnergy, 0.0, 1.0);
     float cloudPower = max(0.32, boltPower);
@@ -169,21 +174,22 @@ void main() {
     float dCloudOrganic = dCloud + cloudNoise * 22.0 + cloudDetail * 8.0;
 
     float cloudAlpha = (1.0 - smoothstep(-22.0, 32.0, dCloudOrganic)) * 0.94;
-    float edgeMist = (1.0 - smoothstep(-14.0, 42.0, dBase + cloudNoise * 16.0)) * (0.14 + 0.16 * boltPower) * outerFeather;
+    float edgeMist = (1.0 - smoothstep(-10.0 * bs, 42.0 * bs, dBase + cloudNoise * 14.0 * bs)) * (0.14 + 0.16 * boltPower) * outerFeather;
     float mistAlpha = max(cloudAlpha, edgeMist);
 
     float topFactor = exp(-pow(cp.x / (290.0 * cw), 2.0)) * (1.0 - smoothstep(-10.0, 200.0, px.y));
     float billowShade = clamp(0.5 + 0.5 * cloudNoise, 0.0, 1.0);
     float puffSculpt = smoothstep(0.25, 0.85, clamp(0.5 + 0.5 * (cloudNoise * 0.7 + cloudDetail * 0.4), 0.0, 1.0));
 
-    // Internal backlit sheet-lightning pulses churning inside thundercloud puffs.
+    // Internal backlit sheet-lightning pulses churning inside thundercloud puffs (calmed during connect/orbit).
     float flashA = pow(clamp(0.5 + 0.5 * fbm3(vec2(t * 0.45 + 1.3, px.x * 0.0055)), 0.0, 1.0), 3.6);
     float flashB = pow(clamp(0.5 + 0.5 * fbm3(vec2(-t * 0.36 + 4.7, px.x * 0.005)), 0.0, 1.0), 4.0);
+    float flashCalm = mix(1.0, 0.20, u_connectMix);
     float inCloud = 1.0 - smoothstep(-16.0, 28.0, dCloudOrganic);
-    float cloudFlash = (flashA * 0.65 + flashB * 0.50) * inCloud * cloudPower;
+    float cloudFlash = (flashA * 0.65 + flashB * 0.50) * inCloud * cloudPower * flashCalm;
 
     // Luminous lower rim hugging the puffy underside of the cloud.
-    float cloudBellyGlow = exp(-pow(dCloudOrganic * 0.055, 2.0)) * (0.28 + 0.38 * flashA) * max(0.45, boltPower);
+    float cloudBellyGlow = exp(-pow(dCloudOrganic * 0.055, 2.0)) * (0.28 + 0.38 * flashA * flashCalm) * max(0.45, boltPower);
 
     // 3. Cyberpunk palette: purple/blue -> vivid cyan-violet (transcribing) -> crimson-violet (error).
     vec3 purpleDeep = mix(vec3(0.42, 0.10, 0.86), vec3(0.54, 0.18, 0.96), u_phase);
@@ -205,30 +211,38 @@ void main() {
                       + purpleDeep * (cloudFlash * 0.48 + cloudBellyGlow * 0.36)
                       + blueDeep * (flashB * 0.30 * inCloud * cloudPower);
 
-    // 4. Organic fractal lightning bolts scaled by u_lightningStrength * u_borderEnergy.
+    // 4. Organic fractal lightning bolts + smooth connect/orbit mode.
+    float wobble = mix(1.0, 0.36, u_connectMix);
     vec2 w1 = vec2(
         fbm4(q * 1.35 + vec2(t * 0.12, -t * 0.08)),
         fbm4(q * 1.35 + vec2(5.2 - t * 0.10, 1.8 + t * 0.11))
     );
     float e1 = fbm6(q * 2.65 + w1 * 1.15 + vec2(t * 0.15, -t * 0.10));
-    float dBoltA = abs((dBase - 14.0) / 30.0 + e1 * 1.32);
+    float dBoltA = abs((dBase - 14.0 * bs) / (30.0 * bs) + e1 * 1.32 * wobble);
 
     vec2 w2 = vec2(
         fbm4(q * 1.50 + vec2(-t * 0.11 + 9.4, t * 0.09 + 3.1)),
         fbm4(q * 1.50 + vec2(2.7 + t * 0.13, -t * 0.09 + 7.6))
     );
     float e2 = fbm6(q * 2.95 + w2 * 1.18 + vec2(-t * 0.17, t * 0.12));
-    float dBoltB = abs((dBase - 20.0) / 32.0 + e2 * 1.36);
+    float dBoltB = abs((dBase - 20.0 * bs) / (32.0 * bs) + e2 * 1.36 * wobble);
 
     float surgeNoiseA = fbm3(q * 0.58 + vec2(t * 0.10, -t * 0.06));
     float surgeNoiseB = fbm3(q * 0.62 + vec2(-t * 0.08 + 4.2, t * 0.09 + 6.1));
-    float envelopeA = smoothstep(-0.14, 0.34, surgeNoiseA) * 0.85 + 0.12;
-    float envelopeB = smoothstep(-0.12, 0.36, surgeNoiseB) * 0.85 + 0.10;
+    float rawEnvelopeA = smoothstep(-0.14, 0.34, surgeNoiseA) * 0.85 + 0.12;
+    float rawEnvelopeB = smoothstep(-0.12, 0.36, surgeNoiseB) * 0.85 + 0.10;
+
+    float ang = atan(px.y - logicalSize.y * 0.5, px.x - logicalSize.x * 0.5);
+    float dAng = ang - u_orbitAngle;
+    float orbitWaveA = 0.64 + 0.36 * (0.5 + 0.5 * cos(dAng)) + 0.22 * pow(max(0.0, cos(dAng)), 4.0);
+    float orbitWaveB = 0.56 + 0.44 * (0.5 + 0.5 * cos(dAng + 2.3));
+    float envelopeA = mix(rawEnvelopeA, orbitWaveA, u_connectMix);
+    float envelopeB = mix(rawEnvelopeB, orbitWaveB, u_connectMix);
     float cloudBoost = 1.0 + 0.40 * topFactor;
 
     // Suppress bright lightning over the inner readable HUD text area inside the cloud.
     float hudSafe = smoothstep(56.0, 92.0, length(vec2(cp.x * 0.34, max(cp.y - 68.0, 0.0) * 1.15)));
-    float rimMask = smoothstep(-14.0, 8.0, dBase) * (1.0 - smoothstep(14.0, 92.0, dBase))
+    float rimMask = smoothstep(-12.0 * bs, 8.0 * bs, dBase) * (1.0 - smoothstep(14.0 * bs, 92.0 * bs, dBase))
                     * mix(outerFeather, 1.0, topFactor * 0.85)
                     * mix(0.28, 1.0, hudSafe);
 
@@ -250,13 +264,15 @@ void main() {
     float ridge1 = abs(fbm5(q * 4.2 + wb * 1.30 + vec2(t * 0.18, 1.5)));
     float ridge2 = abs(fbm5(q * 4.9 - wb * 1.20 + vec2(6.3, -t * 0.16)));
 
-    float branchZone = smoothstep(4.0, 22.0, dBase) * (1.0 - smoothstep(24.0, 104.0, dBase)) * outerFeather * mix(0.35, 1.0, hudSafe);
-    float branchActivity = clamp(max(envelopeA, envelopeB) * 0.65 + topFactor * 0.80, 0.0, 1.25) * boltPower;
+    float branchZone = smoothstep(4.0 * bs, 20.0 * bs, dBase) * (1.0 - smoothstep(22.0 * bs, 104.0 * bs, dBase))
+                       * outerFeather * mix(0.35, 1.0, hudSafe);
+    float branchActivity = clamp(max(envelopeA, envelopeB) * 0.65 + topFactor * 0.80, 0.0, 1.25)
+                           * boltPower * mix(1.0, 0.22, u_connectMix);
     float forkA = (exp(-ridge1 * 30.0) * 0.95 + exp(-ridge1 * 9.0) * 0.36) * branchZone * branchActivity;
     float forkB = (exp(-ridge2 * 32.0) * 0.90 + exp(-ridge2 * 9.5) * 0.34) * branchZone * branchActivity;
 
-    float fuzzyBorderBloom = exp(-pow(max(dBase - 12.0, 0.0) / 38.0, 2.0))
-                             * smoothstep(-16.0, 6.0, dBase)
+    float fuzzyBorderBloom = exp(-pow(max(dBase - 10.0 * bs, 0.0) / max(12.0, 38.0 * bs), 2.0))
+                             * smoothstep(-14.0 * bs, 6.0 * bs, dBase)
                              * outerFeather
                              * (0.14 + 0.14 * max(envelopeA, envelopeB))
                              * (0.65 + 0.35 * billowShade)
@@ -318,6 +334,11 @@ public:
         m_borderEnergy = storm->borderEnergy();
         m_errorMix = storm->errorMix();
         m_previewBackdrop = storm->previewBackdrop();
+        m_inset = storm->inset();
+        m_cornerRadius = storm->cornerRadius();
+        m_borderScale = storm->borderScale();
+        m_orbitAngle = storm->orbitAngle();
+        m_connectMix = storm->connectMix();
         if (QQuickWindow *win = storm->window())
             m_dpr = static_cast<float>(qMax(1.0, win->effectiveDevicePixelRatio()));
     }
@@ -354,6 +375,11 @@ public:
         m_program.setUniformValue("u_borderEnergy", m_borderEnergy);
         m_program.setUniformValue("u_errorMix", m_errorMix);
         m_program.setUniformValue("u_previewBackdrop", m_previewBackdrop ? 1.0f : 0.0f);
+        m_program.setUniformValue("u_inset", m_inset);
+        m_program.setUniformValue("u_cornerRadius", m_cornerRadius);
+        m_program.setUniformValue("u_borderScale", m_borderScale);
+        m_program.setUniformValue("u_orbitAngle", m_orbitAngle);
+        m_program.setUniformValue("u_connectMix", m_connectMix);
 
         m_vao.bind();
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -422,6 +448,11 @@ private:
     float m_errorMix = 0.0f;
     float m_dpr = 1.0f;
     bool m_previewBackdrop = false;
+    float m_inset = 12.0f;
+    float m_cornerRadius = 42.0f;
+    float m_borderScale = 0.60f;
+    float m_orbitAngle = 0.0f;
+    float m_connectMix = 0.0f;
 };
 
 } // namespace
@@ -496,5 +527,45 @@ void StormItem::setPreviewBackdrop(bool previewBackdrop) {
         return;
     m_previewBackdrop = previewBackdrop;
     emit previewBackdropChanged();
+    update();
+}
+
+void StormItem::setInset(float inset) {
+    if (qFuzzyCompare(1.0f + m_inset, 1.0f + inset))
+        return;
+    m_inset = inset;
+    emit insetChanged();
+    update();
+}
+
+void StormItem::setCornerRadius(float cornerRadius) {
+    if (qFuzzyCompare(1.0f + m_cornerRadius, 1.0f + cornerRadius))
+        return;
+    m_cornerRadius = cornerRadius;
+    emit cornerRadiusChanged();
+    update();
+}
+
+void StormItem::setBorderScale(float borderScale) {
+    if (qFuzzyCompare(1.0f + m_borderScale, 1.0f + borderScale))
+        return;
+    m_borderScale = borderScale;
+    emit borderScaleChanged();
+    update();
+}
+
+void StormItem::setOrbitAngle(float orbitAngle) {
+    if (qFuzzyCompare(1.0f + m_orbitAngle, 1.0f + orbitAngle))
+        return;
+    m_orbitAngle = orbitAngle;
+    emit orbitAngleChanged();
+    update();
+}
+
+void StormItem::setConnectMix(float connectMix) {
+    if (qFuzzyCompare(1.0f + m_connectMix, 1.0f + connectMix))
+        return;
+    m_connectMix = connectMix;
+    emit connectMixChanged();
     update();
 }

@@ -4,7 +4,8 @@ Omarchy voice dictation app and headless hotkey CLI powered by **Antigravity CLI
 
 ## Features
 
-- **Zero local models required**: uses `agy` directly (or OpenAI STT / `superwhisper` / a custom STT command, paired with `agy` or `codex` for Stage 2 cleanup).
+- **Zero local models required**: uses `agy` or direct **Google Gemini API** (`gemini`) / **OpenAI API** (`openai`) for fast audio transcription and combined formatting (or pairs OpenAI / `superwhisper` / custom STT with Gemini, `agy`, or `codex` for Stage 2 cleanup), with live API model probing in Settings.
+- **Customizable storm border glow**: tune intensity, edge inset, corner rounding, border thickness, orbit speed, and dissolve fade-out with a live toggleable preview in Settings.
 - **English & Swedish**: supports `Auto (EN / SV)` (including Swenglish), `English`, and `Swedish` with accurate `å`/`ä`/`ö` orthography.
 - **Custom prompt modes**: Clean Dictation, Code Prompt, Casual Message, Formal Email, Translate to English, Translate to Swedish, Raw Verbatim, plus custom user modes.
 - **Vocabulary & replacements**: passes recognized terms as prompt hints and applies deterministic word replacements.

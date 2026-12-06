@@ -13,8 +13,9 @@ Item {
 
     property real phaseMix: isTranscribing ? 1.0 : 0.0
     property real cloudExpand: isError ? 1.0 : 0.0
-    property real borderEnergy: isDone ? 0.14 : (isError ? 0.22 : 1.0)
+    property real borderEnergy: isDone ? 0.82 : (isError ? 0.22 : 1.0)
     property real errorMix: isError ? 1.0 : 0.0
+    property real connectMix: (isTranscribing || isDone) ? 1.0 : 0.0
     property real waveClock: 0.0
 
     Behavior on phaseMix {
@@ -24,16 +25,20 @@ Item {
         NumberAnimation { duration: 320; easing.type: Easing.InOutQuad }
     }
     Behavior on borderEnergy {
-        NumberAnimation { duration: 380; easing.type: Easing.InOutQuad }
+        NumberAnimation { duration: 420; easing.type: Easing.InOutQuad }
     }
     Behavior on errorMix {
         NumberAnimation { duration: 280; easing.type: Easing.InOutQuad }
+    }
+    Behavior on connectMix {
+        NumberAnimation { duration: 520; easing.type: Easing.InOutCubic }
     }
 
     onPhaseMixChanged: storm.phaseMix = phaseMix
     onCloudExpandChanged: storm.cloudExpand = cloudExpand
     onBorderEnergyChanged: storm.borderEnergy = borderEnergy
     onErrorMixChanged: storm.errorMix = errorMix
+    onConnectMixChanged: storm.connectMix = connectMix
 
     // Keep the last status visible while the overlay fades out.
     Binding {
@@ -47,6 +52,15 @@ Item {
         function onGlowIntensityChanged() {
             storm.lightningStrength = glow.glowIntensity
         }
+        function onGlowInsetChanged() {
+            storm.inset = glow.glowInset
+        }
+        function onGlowCornerRadiusChanged() {
+            storm.cornerRadius = glow.glowCornerRadius
+        }
+        function onGlowBorderScaleChanged() {
+            storm.borderScale = glow.glowBorderScale
+        }
     }
 
     FrameAnimation {
@@ -54,8 +68,12 @@ Item {
         running: overlayLayer.opacity > 0.001 || !root.isHidden
         onTriggered: {
             const dt = Math.min(frameAnim.frameTime, 0.05)
+            const noiseRate = root.isError ? 0.35 : ((root.isTranscribing || root.isDone) ? 0.32 : 0.85)
             root.waveClock = root.waveClock + dt
-            storm.elapsedTime = storm.elapsedTime + dt
+            storm.elapsedTime = storm.elapsedTime + dt * noiseRate
+            if (root.connectMix > 0.001) {
+                storm.orbitAngle = (storm.orbitAngle + dt * glow.glowOrbitSpeed * 6.2831853) % 6.2831853
+            }
         }
     }
 
@@ -64,7 +82,11 @@ Item {
         storm.cloudExpand = cloudExpand
         storm.borderEnergy = borderEnergy
         storm.errorMix = errorMix
+        storm.connectMix = connectMix
         storm.lightningStrength = glow.glowIntensity
+        storm.inset = glow.glowInset
+        storm.cornerRadius = glow.glowCornerRadius
+        storm.borderScale = glow.glowBorderScale
         storm.intensity = overlayLayer.opacity
     }
 
@@ -75,8 +97,8 @@ Item {
 
         Behavior on opacity {
             NumberAnimation {
-                duration: 240
-                easing.type: Easing.InOutQuad
+                duration: root.isHidden ? glow.glowFadeMs : 220
+                easing.type: Easing.InOutSine
             }
         }
 

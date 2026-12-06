@@ -46,6 +46,19 @@ ApplicationWindow {
     property int selectedModeIndex: 0
     property bool showRawText: false
     property bool showOpenAiKey: false
+    property bool showGeminiKey: false
+    property bool showGlowCustom: false
+
+    function pushLiveGlow() {
+        backend.pushGlowPreviewLive(
+            glowIntensitySlider.value,
+            glowInsetSlider.value,
+            glowCornerSlider.value,
+            glowThicknessSlider.value,
+            glowOrbitSlider.value,
+            Math.round(glowFadeSlider.value)
+        )
+    }
 
     readonly property bool typing: (win.activeFocusItem instanceof TextInput)
                                    || (win.activeFocusItem instanceof TextEdit)
@@ -149,6 +162,8 @@ ApplicationWindow {
     }
 
     function backendLabel(code) {
+        if (code === "gemini")
+            return "Gemini"
         if (code === "openai")
             return "OpenAI"
         if (code === "agy")
@@ -1658,16 +1673,19 @@ ApplicationWindow {
                                             textRole: "label"
                                             valueRole: "value"
                                             model: [
+                                                { value: "gemini", label: qsTr("Google Gemini API (fast combined STT)") },
                                                 { value: "openai", label: qsTr("OpenAI API (fast direct STT)") },
                                                 { value: "agy", label: qsTr("Antigravity CLI (agy, zero local models)") },
                                                 { value: "superwhisper", label: qsTr("Superwhisper CLI") },
                                                 { value: "custom", label: qsTr("Custom command") }
                                             ]
-                                            currentIndex: backend.transcriptionBackend === "openai"
+                                            currentIndex: backend.transcriptionBackend === "gemini"
                                                           ? 0
-                                                          : (backend.transcriptionBackend === "agy"
+                                                          : (backend.transcriptionBackend === "openai"
                                                              ? 1
-                                                             : (backend.transcriptionBackend === "superwhisper" ? 2 : 3))
+                                                             : (backend.transcriptionBackend === "agy"
+                                                                ? 2
+                                                                : (backend.transcriptionBackend === "superwhisper" ? 3 : 4)))
                                             onActivated: backend.setTranscriptionBackend(currentValue)
                                         }
                                     }
@@ -1688,6 +1706,7 @@ ApplicationWindow {
                                             spacing: 8
 
                                             TextField {
+                                                id: openaiKeyField
                                                 objectName: "openaiKeyField"
                                                 Layout.fillWidth: true
                                                 text: backend.openaiApiKey
@@ -1718,10 +1737,63 @@ ApplicationWindow {
                                             wrapMode: Text.Wrap
                                         }
 
-                                        TextField {
+                                        ColumnLayout {
                                             Layout.fillWidth: true
-                                            text: backend.openaiModel
-                                            onEditingFinished: backend.setOpenaiModel(text)
+                                            spacing: 4
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                ComboBox {
+                                                    id: openaiModelCombo
+                                                    objectName: "openaiModelCombo"
+                                                    Layout.fillWidth: true
+                                                    editable: true
+                                                    Material.roundedScale: theme.radius
+                                                    model: backend.openaiModels
+                                                    currentIndex: Math.max(0, backend.openaiModels.indexOf(backend.openaiModel))
+                                                    Component.onCompleted: editText = backend.openaiModel
+                                                    onActivated: backend.setOpenaiModel(currentText)
+                                                    onAccepted: backend.setOpenaiModel(editText)
+                                                    onActiveFocusChanged: {
+                                                        if (!activeFocus && editText.trim() !== ""
+                                                            && editText.trim() !== backend.openaiModel)
+                                                            backend.setOpenaiModel(editText)
+                                                    }
+                                                    Connections {
+                                                        target: backend
+                                                        function onConfigChanged() {
+                                                            if (!openaiModelCombo.activeFocus)
+                                                                openaiModelCombo.editText = backend.openaiModel
+                                                        }
+                                                        function onModelProbeChanged() {
+                                                            if (!openaiModelCombo.activeFocus)
+                                                                openaiModelCombo.editText = backend.openaiModel
+                                                        }
+                                                    }
+                                                }
+
+                                                Button {
+                                                    objectName: "probeOpenaiButton"
+                                                    text: backend.probingOpenaiModels ? qsTr("Probing...") : qsTr("Probe")
+                                                    enabled: !backend.probingOpenaiModels
+                                                    Material.roundedScale: theme.radius
+                                                    focusPolicy: Qt.NoFocus
+                                                    onClicked: backend.probeOpenaiModels(openaiKeyField.text,
+                                                                                         openaiBaseUrlField.text)
+                                                }
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                visible: backend.openaiProbeStatus !== ""
+                                                text: backend.openaiProbeStatus
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 11
+                                                color: theme.colors.muted || theme.foreground
+                                                elide: Text.ElideRight
+                                            }
                                         }
                                     }
 
@@ -1737,9 +1809,118 @@ ApplicationWindow {
                                         }
 
                                         TextField {
+                                            id: openaiBaseUrlField
                                             Layout.fillWidth: true
                                             text: backend.openaiBaseUrl
                                             onEditingFinished: backend.setOpenaiBaseUrl(text)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.transcriptionBackend === "gemini"
+                                                 || backend.postProcessBackend === "gemini"
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 200
+                                            text: qsTr("Google API key")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            TextField {
+                                                id: geminiKeyField
+                                                objectName: "geminiKeyField"
+                                                Layout.fillWidth: true
+                                                text: backend.geminiApiKey
+                                                echoMode: win.showGeminiKey ? TextInput.Normal : TextInput.Password
+                                                placeholderText: backend.geminiKeyFromEnv
+                                                                 ? qsTr("Using GEMINI_API_KEY env var")
+                                                                 : qsTr("Paste API key")
+                                                onEditingFinished: backend.setGeminiApiKey(text)
+                                            }
+
+                                            Button {
+                                                text: win.showGeminiKey ? qsTr("Hide") : qsTr("Show")
+                                                Material.roundedScale: theme.radius
+                                                focusPolicy: Qt.NoFocus
+                                                onClicked: win.showGeminiKey = !win.showGeminiKey
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.transcriptionBackend === "gemini"
+                                                 || backend.postProcessBackend === "gemini"
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 200
+                                            text: qsTr("Gemini model")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                ComboBox {
+                                                    id: geminiModelCombo
+                                                    objectName: "geminiModelCombo"
+                                                    Layout.fillWidth: true
+                                                    editable: true
+                                                    Material.roundedScale: theme.radius
+                                                    model: backend.geminiModels
+                                                    currentIndex: Math.max(0, backend.geminiModels.indexOf(backend.geminiModel))
+                                                    Component.onCompleted: editText = backend.geminiModel
+                                                    onActivated: backend.setGeminiModel(currentText)
+                                                    onAccepted: backend.setGeminiModel(editText)
+                                                    onActiveFocusChanged: {
+                                                        if (!activeFocus && editText.trim() !== ""
+                                                            && editText.trim() !== backend.geminiModel)
+                                                            backend.setGeminiModel(editText)
+                                                    }
+                                                    Connections {
+                                                        target: backend
+                                                        function onConfigChanged() {
+                                                            if (!geminiModelCombo.activeFocus)
+                                                                geminiModelCombo.editText = backend.geminiModel
+                                                        }
+                                                        function onModelProbeChanged() {
+                                                            if (!geminiModelCombo.activeFocus)
+                                                                geminiModelCombo.editText = backend.geminiModel
+                                                        }
+                                                    }
+                                                }
+
+                                                Button {
+                                                    objectName: "probeGeminiButton"
+                                                    text: backend.probingGeminiModels ? qsTr("Probing...") : qsTr("Probe")
+                                                    enabled: !backend.probingGeminiModels
+                                                    Material.roundedScale: theme.radius
+                                                    focusPolicy: Qt.NoFocus
+                                                    onClicked: backend.probeGeminiModels(geminiKeyField.text)
+                                                }
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                visible: backend.geminiProbeStatus !== ""
+                                                text: backend.geminiProbeStatus
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 11
+                                                color: theme.colors.muted || theme.foreground
+                                                elide: Text.ElideRight
+                                            }
                                         }
                                     }
 
@@ -1781,12 +1962,15 @@ ApplicationWindow {
                                             valueRole: "value"
                                             model: [
                                                 { value: "none", label: qsTr("None / Combined in Stage 1") },
+                                                { value: "gemini", label: qsTr("Google Gemini API (gemini)") },
                                                 { value: "agy", label: qsTr("Antigravity CLI (agy)") },
                                                 { value: "codex", label: qsTr("Codex CLI (codex)") }
                                             ]
-                                            currentIndex: backend.postProcessBackend === "agy"
+                                            currentIndex: backend.postProcessBackend === "gemini"
                                                           ? 1
-                                                          : (backend.postProcessBackend === "codex" ? 2 : 0)
+                                                          : (backend.postProcessBackend === "agy"
+                                                             ? 2
+                                                             : (backend.postProcessBackend === "codex" ? 3 : 0))
                                             onActivated: backend.setPostProcessBackend(currentValue)
                                         }
                                     }
@@ -1892,7 +2076,10 @@ ApplicationWindow {
                                             to: 1.0
                                             stepSize: 0.05
                                             value: backend.glowIntensity
-                                            onMoved: if (!pressed) backend.setGlowIntensity(value)
+                                            onMoved: {
+                                                win.pushLiveGlow()
+                                                if (!pressed) backend.setGlowIntensity(value)
+                                            }
                                             onPressedChanged: if (!pressed) backend.setGlowIntensity(value)
                                         }
 
@@ -1902,6 +2089,249 @@ ApplicationWindow {
                                             text: Math.round(glowIntensitySlider.value * 100) + "%"
                                             font.bold: true
                                             color: win.cyberCyan
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+                                        enabled: backend.borderGlow
+                                        opacity: backend.borderGlow ? 1.0 : 0.45
+
+                                        Button {
+                                            objectName: "customizeGlowButton"
+                                            text: (win.showGlowCustom ? "▾ " : "▸ ") + qsTr("Customize glow")
+                                            Material.roundedScale: theme.radius
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: win.showGlowCustom = !win.showGlowCustom
+                                        }
+
+                                        Switch {
+                                            objectName: "glowPreviewSwitch"
+                                            text: qsTr("Preview glow")
+                                            checked: backend.glowPreviewActive
+                                            onToggled: backend.setGlowPreviewActive(checked)
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        RowLayout {
+                                            visible: backend.glowPreviewActive
+                                            spacing: 6
+
+                                            Button {
+                                                text: qsTr("Listening")
+                                                highlighted: backend.glowPreviewPhase === "listening"
+                                                Material.roundedScale: theme.radius
+                                                focusPolicy: Qt.NoFocus
+                                                onClicked: backend.setGlowPreviewPhase("listening")
+                                            }
+
+                                            Button {
+                                                text: qsTr("Transcribing")
+                                                highlighted: backend.glowPreviewPhase === "transcribing"
+                                                Material.roundedScale: theme.radius
+                                                focusPolicy: Qt.NoFocus
+                                                onClicked: backend.setGlowPreviewPhase("transcribing")
+                                            }
+
+                                            Button {
+                                                text: qsTr("Completed")
+                                                highlighted: backend.glowPreviewPhase === "done"
+                                                Material.roundedScale: theme.radius
+                                                focusPolicy: Qt.NoFocus
+                                                onClicked: backend.setGlowPreviewPhase("done")
+                                            }
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        visible: win.showGlowCustom && backend.borderGlow
+                                        spacing: 8
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            Label {
+                                                Layout.preferredWidth: 160
+                                                text: qsTr("Edge inset")
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Slider {
+                                                id: glowInsetSlider
+                                                objectName: "glowInsetSlider"
+                                                Layout.fillWidth: true
+                                                from: 0
+                                                to: 40
+                                                stepSize: 1
+                                                value: backend.glowInset
+                                                onMoved: {
+                                                    win.pushLiveGlow()
+                                                    if (!pressed) backend.setGlowInset(value)
+                                                }
+                                                onPressedChanged: if (!pressed) backend.setGlowInset(value)
+                                            }
+
+                                            Label {
+                                                Layout.preferredWidth: 56
+                                                horizontalAlignment: Text.AlignRight
+                                                text: Math.round(glowInsetSlider.value) + " px"
+                                                font.bold: true
+                                                color: win.cyberCyan
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            Label {
+                                                Layout.preferredWidth: 160
+                                                text: qsTr("Corner rounding")
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Slider {
+                                                id: glowCornerSlider
+                                                objectName: "glowCornerSlider"
+                                                Layout.fillWidth: true
+                                                from: 0
+                                                to: 120
+                                                stepSize: 2
+                                                value: backend.glowCornerRadius
+                                                onMoved: {
+                                                    win.pushLiveGlow()
+                                                    if (!pressed) backend.setGlowCornerRadius(value)
+                                                }
+                                                onPressedChanged: if (!pressed) backend.setGlowCornerRadius(value)
+                                            }
+
+                                            Label {
+                                                Layout.preferredWidth: 56
+                                                horizontalAlignment: Text.AlignRight
+                                                text: Math.round(glowCornerSlider.value) + " px"
+                                                font.bold: true
+                                                color: win.cyberCyan
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            Label {
+                                                Layout.preferredWidth: 160
+                                                text: qsTr("Border thickness")
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Slider {
+                                                id: glowThicknessSlider
+                                                objectName: "glowThicknessSlider"
+                                                Layout.fillWidth: true
+                                                from: 0.30
+                                                to: 1.30
+                                                stepSize: 0.05
+                                                value: backend.glowBorderScale
+                                                onMoved: {
+                                                    win.pushLiveGlow()
+                                                    if (!pressed) backend.setGlowBorderScale(value)
+                                                }
+                                                onPressedChanged: if (!pressed) backend.setGlowBorderScale(value)
+                                            }
+
+                                            Label {
+                                                Layout.preferredWidth: 56
+                                                horizontalAlignment: Text.AlignRight
+                                                text: Math.round(glowThicknessSlider.value * 100) + "%"
+                                                font.bold: true
+                                                color: win.cyberCyan
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            Label {
+                                                Layout.preferredWidth: 160
+                                                text: qsTr("Orbit speed")
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Slider {
+                                                id: glowOrbitSlider
+                                                objectName: "glowOrbitSlider"
+                                                Layout.fillWidth: true
+                                                from: 0.05
+                                                to: 1.50
+                                                stepSize: 0.05
+                                                value: backend.glowOrbitSpeed
+                                                onMoved: {
+                                                    win.pushLiveGlow()
+                                                    if (!pressed) backend.setGlowOrbitSpeed(value)
+                                                }
+                                                onPressedChanged: if (!pressed) backend.setGlowOrbitSpeed(value)
+                                            }
+
+                                            Label {
+                                                Layout.preferredWidth: 56
+                                                horizontalAlignment: Text.AlignRight
+                                                text: glowOrbitSlider.value.toFixed(2) + "x"
+                                                font.bold: true
+                                                color: win.cyberCyan
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            Label {
+                                                Layout.preferredWidth: 160
+                                                text: qsTr("Fade-out duration")
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Slider {
+                                                id: glowFadeSlider
+                                                objectName: "glowFadeSlider"
+                                                Layout.fillWidth: true
+                                                from: 200
+                                                to: 2500
+                                                stepSize: 50
+                                                value: backend.glowFadeMs
+                                                onMoved: {
+                                                    win.pushLiveGlow()
+                                                    if (!pressed) backend.setGlowFadeMs(Math.round(value))
+                                                }
+                                                onPressedChanged: if (!pressed) backend.setGlowFadeMs(Math.round(value))
+                                            }
+
+                                            Label {
+                                                Layout.preferredWidth: 56
+                                                horizontalAlignment: Text.AlignRight
+                                                text: Math.round(glowFadeSlider.value) + " ms"
+                                                font.bold: true
+                                                color: win.cyberCyan
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+
+                                            Item { Layout.fillWidth: true }
+
+                                            Button {
+                                                objectName: "resetGlowDefaultsButton"
+                                                text: qsTr("Reset defaults")
+                                                Material.roundedScale: theme.radius
+                                                focusPolicy: Qt.NoFocus
+                                                onClicked: backend.resetGlowDefaults()
+                                            }
                                         }
                                     }
 
@@ -2374,6 +2804,7 @@ ApplicationWindow {
                 textRole: "label"
                 valueRole: "value"
                 model: [
+                    { value: "gemini", label: qsTr("Google Gemini API (gemini)") },
                     { value: "agy", label: qsTr("Antigravity CLI (agy)") },
                     { value: "codex", label: qsTr("Codex CLI (codex)") }
                 ]
@@ -2436,6 +2867,7 @@ ApplicationWindow {
                     textRole: "label"
                     valueRole: "value"
                     model: [
+                        { value: "gemini", label: "Gemini" },
                         { value: "agy", label: "agy" },
                         { value: "codex", label: "codex" }
                     ]

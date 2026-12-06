@@ -158,11 +158,12 @@ AppConfig Store::loadConfig() const {
     const QJsonObject obj = doc.object();
     config.transcriptionBackend = sanitizeBackend(
         obj.value(QStringLiteral("transcriptionBackend")).toString(config.transcriptionBackend),
-        {QStringLiteral("openai"), QStringLiteral("agy"), QStringLiteral("superwhisper"), QStringLiteral("custom")},
+        {QStringLiteral("gemini"), QStringLiteral("openai"), QStringLiteral("agy"), QStringLiteral("superwhisper"),
+         QStringLiteral("custom")},
         QStringLiteral("agy"));
     config.postProcessBackend = sanitizeBackend(
         obj.value(QStringLiteral("postProcessBackend")).toString(config.postProcessBackend),
-        {QStringLiteral("none"), QStringLiteral("agy"), QStringLiteral("codex")},
+        {QStringLiteral("none"), QStringLiteral("gemini"), QStringLiteral("agy"), QStringLiteral("codex")},
         QStringLiteral("none"));
     if (obj.contains(QStringLiteral("agyModel")))
         config.agyModel = obj.value(QStringLiteral("agyModel")).toString().trimmed();
@@ -180,6 +181,13 @@ AppConfig Store::loadConfig() const {
         if (!u.isEmpty())
             config.openaiBaseUrl = u;
     }
+    if (obj.contains(QStringLiteral("geminiApiKey")))
+        config.geminiApiKey = obj.value(QStringLiteral("geminiApiKey")).toString().trimmed();
+    if (obj.contains(QStringLiteral("geminiModel"))) {
+        const QString m = obj.value(QStringLiteral("geminiModel")).toString().trimmed();
+        if (!m.isEmpty())
+            config.geminiModel = m;
+    }
     if (obj.contains(QStringLiteral("customSttCommand")))
         config.customSttCommand = obj.value(QStringLiteral("customSttCommand")).toString();
     config.language = sanitizeBackend(
@@ -196,6 +204,16 @@ AppConfig Store::loadConfig() const {
         config.borderGlow = obj.value(QStringLiteral("borderGlow")).toBool(true);
     if (obj.contains(QStringLiteral("glowIntensity")))
         config.glowIntensity = qBound(0.10, obj.value(QStringLiteral("glowIntensity")).toDouble(0.75), 1.00);
+    if (obj.contains(QStringLiteral("glowInset")))
+        config.glowInset = qBound(0.0, obj.value(QStringLiteral("glowInset")).toDouble(12.0), 40.0);
+    if (obj.contains(QStringLiteral("glowCornerRadius")))
+        config.glowCornerRadius = qBound(0.0, obj.value(QStringLiteral("glowCornerRadius")).toDouble(42.0), 120.0);
+    if (obj.contains(QStringLiteral("glowBorderScale")))
+        config.glowBorderScale = qBound(0.30, obj.value(QStringLiteral("glowBorderScale")).toDouble(0.60), 1.30);
+    if (obj.contains(QStringLiteral("glowOrbitSpeed")))
+        config.glowOrbitSpeed = qBound(0.05, obj.value(QStringLiteral("glowOrbitSpeed")).toDouble(0.30), 1.50);
+    if (obj.contains(QStringLiteral("glowFadeMs")))
+        config.glowFadeMs = qBound(200, obj.value(QStringLiteral("glowFadeMs")).toInt(1000), 2500);
 
     if (obj.value(QStringLiteral("modes")).isArray()) {
         QList<Mode> loadedModes;
@@ -253,6 +271,8 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("openaiApiKey"), config.openaiApiKey);
     obj.insert(QStringLiteral("openaiModel"), config.openaiModel);
     obj.insert(QStringLiteral("openaiBaseUrl"), config.openaiBaseUrl);
+    obj.insert(QStringLiteral("geminiApiKey"), config.geminiApiKey);
+    obj.insert(QStringLiteral("geminiModel"), config.geminiModel);
     obj.insert(QStringLiteral("customSttCommand"), config.customSttCommand);
     obj.insert(QStringLiteral("language"), config.language);
     obj.insert(QStringLiteral("activeModeId"), config.activeModeId);
@@ -260,6 +280,11 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("notifyOnEvents"), config.notifyOnEvents);
     obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
     obj.insert(QStringLiteral("glowIntensity"), qBound(0.10, config.glowIntensity, 1.00));
+    obj.insert(QStringLiteral("glowInset"), qBound(0.0, config.glowInset, 40.0));
+    obj.insert(QStringLiteral("glowCornerRadius"), qBound(0.0, config.glowCornerRadius, 120.0));
+    obj.insert(QStringLiteral("glowBorderScale"), qBound(0.30, config.glowBorderScale, 1.30));
+    obj.insert(QStringLiteral("glowOrbitSpeed"), qBound(0.05, config.glowOrbitSpeed, 1.50));
+    obj.insert(QStringLiteral("glowFadeMs"), qBound(200, config.glowFadeMs, 2500));
 
     QJsonArray modesArray;
     for (const Mode &mode : config.modes) {
@@ -287,7 +312,8 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     }
     obj.insert(QStringLiteral("replacements"), replacementsArray);
 
-    const bool hasKey = !config.openaiApiKey.trimmed().isEmpty();
+    const bool hasKey = !config.openaiApiKey.trimmed().isEmpty()
+                        || !config.geminiApiKey.trimmed().isEmpty();
     return writeJsonAtomic(configPath(), QJsonDocument(obj).toJson(QJsonDocument::Indented), error, hasKey);
 }
 

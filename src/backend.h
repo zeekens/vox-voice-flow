@@ -5,6 +5,7 @@
 
 #include <QFileSystemWatcher>
 #include <QLocalServer>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QTimer>
 #include <QVariantList>
@@ -31,11 +32,28 @@ class Backend : public QObject {
     Q_PROPERTY(QString openaiModel READ openaiModel NOTIFY configChanged)
     Q_PROPERTY(QString openaiBaseUrl READ openaiBaseUrl NOTIFY configChanged)
     Q_PROPERTY(bool openaiKeyFromEnv READ openaiKeyFromEnv CONSTANT)
+    Q_PROPERTY(QString geminiApiKey READ geminiApiKey NOTIFY configChanged)
+    Q_PROPERTY(QString geminiModel READ geminiModel NOTIFY configChanged)
+    Q_PROPERTY(bool geminiKeyFromEnv READ geminiKeyFromEnv CONSTANT)
     Q_PROPERTY(QString customSttCommand READ customSttCommand NOTIFY configChanged)
     Q_PROPERTY(bool autoPaste READ autoPaste NOTIFY configChanged)
     Q_PROPERTY(bool notifyOnEvents READ notifyOnEvents NOTIFY configChanged)
     Q_PROPERTY(bool borderGlow READ borderGlow NOTIFY configChanged)
     Q_PROPERTY(double glowIntensity READ glowIntensity NOTIFY configChanged)
+    Q_PROPERTY(double glowInset READ glowInset NOTIFY configChanged)
+    Q_PROPERTY(double glowCornerRadius READ glowCornerRadius NOTIFY configChanged)
+    Q_PROPERTY(double glowBorderScale READ glowBorderScale NOTIFY configChanged)
+    Q_PROPERTY(double glowOrbitSpeed READ glowOrbitSpeed NOTIFY configChanged)
+    Q_PROPERTY(int glowFadeMs READ glowFadeMs NOTIFY configChanged)
+    Q_PROPERTY(bool glowPreviewActive READ glowPreviewActive NOTIFY glowPreviewChanged)
+    Q_PROPERTY(QString glowPreviewPhase READ glowPreviewPhase NOTIFY glowPreviewChanged)
+
+    Q_PROPERTY(QStringList openaiModels READ openaiModels NOTIFY modelProbeChanged)
+    Q_PROPERTY(bool probingOpenaiModels READ probingOpenaiModels NOTIFY modelProbeChanged)
+    Q_PROPERTY(QString openaiProbeStatus READ openaiProbeStatus NOTIFY modelProbeChanged)
+    Q_PROPERTY(QStringList geminiModels READ geminiModels NOTIFY modelProbeChanged)
+    Q_PROPERTY(bool probingGeminiModels READ probingGeminiModels NOTIFY modelProbeChanged)
+    Q_PROPERTY(QString geminiProbeStatus READ geminiProbeStatus NOTIFY modelProbeChanged)
 
     Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
@@ -77,11 +95,28 @@ public:
     QString openaiModel() const { return m_config.openaiModel; }
     QString openaiBaseUrl() const { return m_config.openaiBaseUrl; }
     bool openaiKeyFromEnv() const;
+    QString geminiApiKey() const { return m_config.geminiApiKey; }
+    QString geminiModel() const { return m_config.geminiModel; }
+    bool geminiKeyFromEnv() const;
     QString customSttCommand() const { return m_config.customSttCommand; }
     bool autoPaste() const { return m_config.autoPaste; }
     bool notifyOnEvents() const { return m_config.notifyOnEvents; }
     bool borderGlow() const { return m_config.borderGlow; }
     double glowIntensity() const { return m_config.glowIntensity; }
+    double glowInset() const { return m_config.glowInset; }
+    double glowCornerRadius() const { return m_config.glowCornerRadius; }
+    double glowBorderScale() const { return m_config.glowBorderScale; }
+    double glowOrbitSpeed() const { return m_config.glowOrbitSpeed; }
+    int glowFadeMs() const { return m_config.glowFadeMs; }
+    bool glowPreviewActive() const { return m_glowPreviewActive; }
+    QString glowPreviewPhase() const { return m_glowPreviewPhase; }
+
+    QStringList openaiModels() const { return m_openaiModels; }
+    bool probingOpenaiModels() const { return m_probingOpenaiModels; }
+    QString openaiProbeStatus() const { return m_openaiProbeStatus; }
+    QStringList geminiModels() const { return m_geminiModels; }
+    bool probingGeminiModels() const { return m_probingGeminiModels; }
+    QString geminiProbeStatus() const { return m_geminiProbeStatus; }
 
     QVariantList modes() const;
     QVariantList history() const;
@@ -115,11 +150,25 @@ public:
     Q_INVOKABLE void setOpenaiApiKey(const QString &key);
     Q_INVOKABLE void setOpenaiModel(const QString &model);
     Q_INVOKABLE void setOpenaiBaseUrl(const QString &url);
+    Q_INVOKABLE void setGeminiApiKey(const QString &key);
+    Q_INVOKABLE void setGeminiModel(const QString &model);
     Q_INVOKABLE void setCustomSttCommand(const QString &command);
     Q_INVOKABLE void setAutoPaste(bool enabled);
     Q_INVOKABLE void setNotifyOnEvents(bool enabled);
     Q_INVOKABLE void setBorderGlow(bool enabled);
     Q_INVOKABLE void setGlowIntensity(double intensity);
+    Q_INVOKABLE void setGlowInset(double inset);
+    Q_INVOKABLE void setGlowCornerRadius(double radius);
+    Q_INVOKABLE void setGlowBorderScale(double scale);
+    Q_INVOKABLE void setGlowOrbitSpeed(double speed);
+    Q_INVOKABLE void setGlowFadeMs(int fadeMs);
+    Q_INVOKABLE void resetGlowDefaults();
+    Q_INVOKABLE void setGlowPreviewActive(bool active);
+    Q_INVOKABLE void setGlowPreviewPhase(const QString &phase);
+    Q_INVOKABLE void pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
+                                           double borderScale, double orbitSpeed, int fadeMs);
+    Q_INVOKABLE void probeOpenaiModels(const QString &apiKeyInput = {}, const QString &baseUrlInput = {});
+    Q_INVOKABLE void probeGeminiModels(const QString &apiKeyInput = {});
 
     Q_INVOKABLE void addVocabularyTerm(const QString &term);
     Q_INVOKABLE void removeVocabularyTerm(const QString &term);
@@ -142,6 +191,8 @@ signals:
     void historyChanged();
     void usageChanged();
     void selectedHistoryIndexChanged();
+    void glowPreviewChanged();
+    void modelProbeChanged();
     void raiseRequested();
 
 private:
@@ -180,4 +231,15 @@ private:
     QLocalServer m_ipcServer;
     QByteArray m_lastConfigBytes;
     qint64 m_lastOwnWriteMs = 0;
+
+    bool m_glowPreviewActive = false;
+    QString m_glowPreviewPhase = QStringLiteral("listening");
+
+    QNetworkAccessManager m_probeNam;
+    QStringList m_openaiModels;
+    bool m_probingOpenaiModels = false;
+    QString m_openaiProbeStatus;
+    QStringList m_geminiModels;
+    bool m_probingGeminiModels = false;
+    QString m_geminiProbeStatus;
 };

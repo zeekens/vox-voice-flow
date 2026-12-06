@@ -9,12 +9,22 @@ class GlowController : public QObject {
     Q_PROPERTY(QString modeName READ modeName WRITE setModeName NOTIFY modeNameChanged)
     Q_PROPERTY(QString message READ message WRITE setMessage NOTIFY messageChanged)
     Q_PROPERTY(double glowIntensity READ glowIntensity WRITE setGlowIntensity NOTIFY glowIntensityChanged)
+    Q_PROPERTY(double glowInset READ glowInset WRITE setGlowInset NOTIFY glowInsetChanged)
+    Q_PROPERTY(double glowCornerRadius READ glowCornerRadius WRITE setGlowCornerRadius NOTIFY glowCornerRadiusChanged)
+    Q_PROPERTY(double glowBorderScale READ glowBorderScale WRITE setGlowBorderScale NOTIFY glowBorderScaleChanged)
+    Q_PROPERTY(double glowOrbitSpeed READ glowOrbitSpeed WRITE setGlowOrbitSpeed NOTIFY glowOrbitSpeedChanged)
+    Q_PROPERTY(int glowFadeMs READ glowFadeMs WRITE setGlowFadeMs NOTIFY glowFadeMsChanged)
 
 public:
     explicit GlowController(const QString &initialPhase,
                             const QString &modeName = QStringLiteral("Clean Dictation"),
                             const QString &message = {},
                             double glowIntensity = 0.75,
+                            double glowInset = 12.0,
+                            double glowCornerRadius = 42.0,
+                            double glowBorderScale = 0.60,
+                            double glowOrbitSpeed = 0.30,
+                            int glowFadeMs = 1000,
                             QObject *parent = nullptr);
 
     QString phase() const { return m_phase; }
@@ -29,6 +39,21 @@ public:
     double glowIntensity() const { return m_glowIntensity; }
     void setGlowIntensity(double intensity);
 
+    double glowInset() const { return m_glowInset; }
+    void setGlowInset(double inset);
+
+    double glowCornerRadius() const { return m_glowCornerRadius; }
+    void setGlowCornerRadius(double radius);
+
+    double glowBorderScale() const { return m_glowBorderScale; }
+    void setGlowBorderScale(double scale);
+
+    double glowOrbitSpeed() const { return m_glowOrbitSpeed; }
+    void setGlowOrbitSpeed(double speed);
+
+    int glowFadeMs() const { return m_glowFadeMs; }
+    void setGlowFadeMs(int fadeMs);
+
     Q_INVOKABLE void notifyFadeOutFinished();
 
 signals:
@@ -36,6 +61,11 @@ signals:
     void modeNameChanged();
     void messageChanged();
     void glowIntensityChanged();
+    void glowInsetChanged();
+    void glowCornerRadiusChanged();
+    void glowBorderScaleChanged();
+    void glowOrbitSpeedChanged();
+    void glowFadeMsChanged();
     void fadeOutFinished();
 
 private:
@@ -43,6 +73,11 @@ private:
     QString m_modeName;
     QString m_message;
     double m_glowIntensity = 0.75;
+    double m_glowInset = 12.0;
+    double m_glowCornerRadius = 42.0;
+    double m_glowBorderScale = 0.60;
+    double m_glowOrbitSpeed = 0.30;
+    int m_glowFadeMs = 1000;
 };
 
 int runGlowOverlay(int argc, char *argv[]);

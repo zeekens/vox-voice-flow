@@ -370,6 +370,9 @@ int runCli(int argc, char *argv[]) {
         const bool workerRunning = isIpcListening(store.workerSocketPath());
         const bool openaiKeyConfigured = !config.openaiApiKey.trimmed().isEmpty()
                                          || !qEnvironmentVariable("OPENAI_API_KEY").trimmed().isEmpty();
+        const bool geminiKeyConfigured = !config.geminiApiKey.trimmed().isEmpty()
+                                         || !qEnvironmentVariable("GEMINI_API_KEY").trimmed().isEmpty()
+                                         || !qEnvironmentVariable("GOOGLE_API_KEY").trimmed().isEmpty();
         const QList<HistoryEntry> hist = store.loadHistory();
         if (opts.json) {
             QJsonObject obj;
@@ -384,8 +387,15 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("postProcessBackend"), config.postProcessBackend);
             obj.insert(QStringLiteral("openaiModel"), config.openaiModel);
             obj.insert(QStringLiteral("openaiKeyConfigured"), openaiKeyConfigured);
+            obj.insert(QStringLiteral("geminiModel"), config.geminiModel);
+            obj.insert(QStringLiteral("geminiKeyConfigured"), geminiKeyConfigured);
             obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
             obj.insert(QStringLiteral("glowIntensity"), config.glowIntensity);
+            obj.insert(QStringLiteral("glowInset"), config.glowInset);
+            obj.insert(QStringLiteral("glowCornerRadius"), config.glowCornerRadius);
+            obj.insert(QStringLiteral("glowBorderScale"), config.glowBorderScale);
+            obj.insert(QStringLiteral("glowOrbitSpeed"), config.glowOrbitSpeed);
+            obj.insert(QStringLiteral("glowFadeMs"), config.glowFadeMs);
             obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
             obj.insert(QStringLiteral("historyCount"), static_cast<int>(hist.size()));
             printJson(obj);
@@ -399,6 +409,7 @@ int runCli(int argc, char *argv[]) {
                 << "Language: " << config.language << "\n"
                 << "Backends: " << config.transcriptionBackend << " -> " << config.postProcessBackend << "\n"
                 << "OpenAI key: " << (openaiKeyConfigured ? "configured" : "not set") << "\n"
+                << "Gemini key: " << (geminiKeyConfigured ? "configured" : "not set") << "\n"
                 << "Border glow: " << (config.borderGlow ? "on" : "off") << " ("
                 << qRound(config.glowIntensity * 100.0) << "%)\n";
         }
@@ -415,7 +426,9 @@ int runCli(int argc, char *argv[]) {
         }
         if (rawPos.size() < 2) {
             const QString err = QStringLiteral(
-                "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|agy-model|codex-model|glow|glow-intensity|auto-paste> <value>");
+                "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|gemini-key|gemini-model|"
+                "agy-model|codex-model|glow|glow-intensity|glow-inset|glow-corner|glow-thickness|glow-orbit|"
+                "glow-fade|auto-paste> <value>");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
             else
@@ -426,14 +439,15 @@ int runCli(int argc, char *argv[]) {
         const QString val = rawPos.mid(1).join(QLatin1Char(' '));
         AppConfig updated = config;
         if (key == QLatin1String("stt")) {
-            if (val != QLatin1String("openai") && val != QLatin1String("agy")
+            if (val != QLatin1String("gemini") && val != QLatin1String("openai") && val != QLatin1String("agy")
                 && val != QLatin1String("superwhisper") && val != QLatin1String("custom")) {
                 QTextStream(stderr) << "Invalid stt backend: " << val << "\n";
                 return 1;
             }
             updated.transcriptionBackend = val;
         } else if (key == QLatin1String("post")) {
-            if (val != QLatin1String("none") && val != QLatin1String("agy") && val != QLatin1String("codex")) {
+            if (val != QLatin1String("none") && val != QLatin1String("gemini")
+                && val != QLatin1String("agy") && val != QLatin1String("codex")) {
                 QTextStream(stderr) << "Invalid post backend: " << val << "\n";
                 return 1;
             }
@@ -452,6 +466,10 @@ int runCli(int argc, char *argv[]) {
             updated.openaiModel = val.trimmed();
         } else if (key == QLatin1String("openai-url")) {
             updated.openaiBaseUrl = val.trimmed();
+        } else if (key == QLatin1String("gemini-key")) {
+            updated.geminiApiKey = val.trimmed();
+        } else if (key == QLatin1String("gemini-model")) {
+            updated.geminiModel = val.trimmed();
         } else if (key == QLatin1String("agy-model")) {
             updated.agyModel = val.trimmed();
         } else if (key == QLatin1String("codex-model")) {
@@ -468,6 +486,48 @@ int runCli(int argc, char *argv[]) {
             if (parsed > 1.0)
                 parsed /= 100.0;
             updated.glowIntensity = qBound(0.10, parsed, 1.00);
+        } else if (key == QLatin1String("glow-inset")) {
+            bool ok = false;
+            const double parsed = val.trimmed().toDouble(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid glow-inset: " << val << "\n";
+                return 1;
+            }
+            updated.glowInset = qBound(0.0, parsed, 40.0);
+        } else if (key == QLatin1String("glow-corner")) {
+            bool ok = false;
+            const double parsed = val.trimmed().toDouble(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid glow-corner: " << val << "\n";
+                return 1;
+            }
+            updated.glowCornerRadius = qBound(0.0, parsed, 120.0);
+        } else if (key == QLatin1String("glow-thickness")) {
+            bool ok = false;
+            double parsed = val.trimmed().remove(QLatin1Char('%')).toDouble(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid glow-thickness: " << val << "\n";
+                return 1;
+            }
+            if (parsed > 2.0)
+                parsed /= 100.0;
+            updated.glowBorderScale = qBound(0.30, parsed, 1.30);
+        } else if (key == QLatin1String("glow-orbit")) {
+            bool ok = false;
+            const double parsed = val.trimmed().toDouble(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid glow-orbit: " << val << "\n";
+                return 1;
+            }
+            updated.glowOrbitSpeed = qBound(0.05, parsed, 1.50);
+        } else if (key == QLatin1String("glow-fade")) {
+            bool ok = false;
+            const int parsed = val.trimmed().toInt(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid glow-fade: " << val << "\n";
+                return 1;
+            }
+            updated.glowFadeMs = qBound(200, parsed, 2500);
         } else if (key == QLatin1String("auto-paste")) {
             updated.autoPaste = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
         } else {

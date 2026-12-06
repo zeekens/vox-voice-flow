@@ -6,8 +6,12 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSet>
 #include <QUuid>
 #include <QVariantMap>
@@ -35,6 +39,16 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     m_history = m_store.loadHistory();
     m_usage = m_store.loadUsage();
     m_selectedHistoryIndex = m_history.isEmpty() ? -1 : 0;
+
+    m_openaiModels = {QStringLiteral("gpt-4o-mini-transcribe"), QStringLiteral("gpt-4o-transcribe"),
+                      QStringLiteral("gpt-4o-transcribe-diarize"), QStringLiteral("whisper-1")};
+    if (!m_config.openaiModel.trimmed().isEmpty() && !m_openaiModels.contains(m_config.openaiModel.trimmed()))
+        m_openaiModels.prepend(m_config.openaiModel.trimmed());
+
+    m_geminiModels = {QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.5-flash-lite"),
+                      QStringLiteral("gemini-2.5-pro")};
+    if (!m_config.geminiModel.trimmed().isEmpty() && !m_geminiModels.contains(m_config.geminiModel.trimmed()))
+        m_geminiModels.prepend(m_config.geminiModel.trimmed());
 
     m_elapsedTimer.setInterval(1000);
     connect(&m_elapsedTimer, &QTimer::timeout, this, [this]() {
@@ -145,6 +159,10 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
 }
 
 Backend::~Backend() {
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               QStringLiteral("hide"));
+    }
     if (m_ipcServer.isListening()) {
         m_ipcServer.close();
         QFile::remove(m_store.socketPath());
@@ -205,6 +223,11 @@ QString Backend::activeModeName() const {
 
 bool Backend::openaiKeyFromEnv() const {
     return !qEnvironmentVariable("OPENAI_API_KEY").trimmed().isEmpty();
+}
+
+bool Backend::geminiKeyFromEnv() const {
+    return !qEnvironmentVariable("GEMINI_API_KEY").trimmed().isEmpty()
+           || !qEnvironmentVariable("GOOGLE_API_KEY").trimmed().isEmpty();
 }
 
 QVariantList Backend::modes() const {
@@ -339,6 +362,11 @@ void Backend::toggleRecording() {
     if (m_busy || m_pipeline.isRecording())
         return;
 
+    if (m_glowPreviewActive) {
+        m_glowPreviewActive = false;
+        emit glowPreviewChanged();
+    }
+
     m_activeWavPath = m_store.runtimeDir() + QStringLiteral("/vox-gui-")
                       + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
     m_pipeline.startRecording(m_activeWavPath);
@@ -457,8 +485,9 @@ void Backend::setLanguage(const QString &language) {
 }
 
 void Backend::setTranscriptionBackend(const QString &backend) {
-    if (backend != QLatin1String("openai") && backend != QLatin1String("agy")
-        && backend != QLatin1String("superwhisper") && backend != QLatin1String("custom"))
+    if (backend != QLatin1String("gemini") && backend != QLatin1String("openai")
+        && backend != QLatin1String("agy") && backend != QLatin1String("superwhisper")
+        && backend != QLatin1String("custom"))
         return;
     if (m_config.transcriptionBackend == backend)
         return;
@@ -468,7 +497,8 @@ void Backend::setTranscriptionBackend(const QString &backend) {
 }
 
 void Backend::setPostProcessBackend(const QString &backend) {
-    if (backend != QLatin1String("none") && backend != QLatin1String("agy") && backend != QLatin1String("codex"))
+    if (backend != QLatin1String("none") && backend != QLatin1String("gemini")
+        && backend != QLatin1String("agy") && backend != QLatin1String("codex"))
         return;
     if (m_config.postProcessBackend == backend)
         return;
@@ -509,6 +539,10 @@ void Backend::setOpenaiModel(const QString &model) {
     if (m_config.openaiModel == cleaned)
         return;
     m_config.openaiModel = cleaned;
+    if (!cleaned.isEmpty() && !m_openaiModels.contains(cleaned)) {
+        m_openaiModels.prepend(cleaned);
+        emit modelProbeChanged();
+    }
     persistConfig();
     emit configChanged();
 }
@@ -518,6 +552,28 @@ void Backend::setOpenaiBaseUrl(const QString &url) {
     if (m_config.openaiBaseUrl == cleaned)
         return;
     m_config.openaiBaseUrl = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setGeminiApiKey(const QString &key) {
+    const QString cleaned = key.trimmed();
+    if (m_config.geminiApiKey == cleaned)
+        return;
+    m_config.geminiApiKey = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setGeminiModel(const QString &model) {
+    const QString cleaned = model.trimmed();
+    if (m_config.geminiModel == cleaned)
+        return;
+    m_config.geminiModel = cleaned;
+    if (!cleaned.isEmpty() && !m_geminiModels.contains(cleaned)) {
+        m_geminiModels.prepend(cleaned);
+        emit modelProbeChanged();
+    }
     persistConfig();
     emit configChanged();
 }
@@ -551,9 +607,15 @@ void Backend::setBorderGlow(bool enabled) {
         return;
     m_config.borderGlow = enabled;
     persistConfig();
-    if (!enabled && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
-        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                               QStringLiteral("hide"));
+    if (!enabled) {
+        if (m_glowPreviewActive) {
+            m_glowPreviewActive = false;
+            emit glowPreviewChanged();
+        }
+        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+            Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                                   QStringLiteral("hide"));
+        }
     }
     emit configChanged();
 }
@@ -564,7 +626,255 @@ void Backend::setGlowIntensity(double intensity) {
         return;
     m_config.glowIntensity = clamped;
     persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
     emit configChanged();
+}
+
+void Backend::setGlowInset(double inset) {
+    const double clamped = qBound(0.0, inset, 40.0);
+    if (qFuzzyCompare(1.0 + m_config.glowInset, 1.0 + clamped))
+        return;
+    m_config.glowInset = clamped;
+    persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
+void Backend::setGlowCornerRadius(double radius) {
+    const double clamped = qBound(0.0, radius, 120.0);
+    if (qFuzzyCompare(1.0 + m_config.glowCornerRadius, 1.0 + clamped))
+        return;
+    m_config.glowCornerRadius = clamped;
+    persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
+void Backend::setGlowBorderScale(double scale) {
+    const double clamped = qBound(0.30, scale, 1.30);
+    if (qFuzzyCompare(1.0 + m_config.glowBorderScale, 1.0 + clamped))
+        return;
+    m_config.glowBorderScale = clamped;
+    persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
+void Backend::setGlowOrbitSpeed(double speed) {
+    const double clamped = qBound(0.05, speed, 1.50);
+    if (qFuzzyCompare(1.0 + m_config.glowOrbitSpeed, 1.0 + clamped))
+        return;
+    m_config.glowOrbitSpeed = clamped;
+    persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
+void Backend::setGlowFadeMs(int fadeMs) {
+    const int clamped = qBound(200, fadeMs, 2500);
+    if (m_config.glowFadeMs == clamped)
+        return;
+    m_config.glowFadeMs = clamped;
+    persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
+void Backend::resetGlowDefaults() {
+    const AppConfig defaults = Store::defaultConfig();
+    m_config.glowIntensity = defaults.glowIntensity;
+    m_config.glowInset = defaults.glowInset;
+    m_config.glowCornerRadius = defaults.glowCornerRadius;
+    m_config.glowBorderScale = defaults.glowBorderScale;
+    m_config.glowOrbitSpeed = defaults.glowOrbitSpeed;
+    m_config.glowFadeMs = defaults.glowFadeMs;
+    persistConfig();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
+void Backend::setGlowPreviewActive(bool active) {
+    if (m_glowPreviewActive == active)
+        return;
+    m_glowPreviewActive = active;
+    emit glowPreviewChanged();
+    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() != QLatin1String("vox"))
+        return;
+    if (active) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    } else {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               QStringLiteral("hide"));
+    }
+}
+
+void Backend::setGlowPreviewPhase(const QString &phase) {
+    if (phase != QLatin1String("listening") && phase != QLatin1String("transcribing")
+        && phase != QLatin1String("done"))
+        return;
+    if (m_glowPreviewPhase == phase)
+        return;
+    m_glowPreviewPhase = phase;
+    emit glowPreviewChanged();
+    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+}
+
+void Backend::pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
+                                  double borderScale, double orbitSpeed, int fadeMs) {
+    if (!m_glowPreviewActive
+        || QFileInfo(QCoreApplication::applicationFilePath()).fileName() != QLatin1String("vox"))
+        return;
+    AppConfig live = m_config;
+    live.glowIntensity = qBound(0.10, intensity, 1.00);
+    live.glowInset = qBound(0.0, inset, 40.0);
+    live.glowCornerRadius = qBound(0.0, cornerRadius, 120.0);
+    live.glowBorderScale = qBound(0.30, borderScale, 1.30);
+    live.glowOrbitSpeed = qBound(0.05, orbitSpeed, 1.50);
+    live.glowFadeMs = qBound(200, fadeMs, 2500);
+    Pipeline::setGlowState(m_store, live, QCoreApplication::applicationFilePath(),
+                           m_glowPreviewPhase, activeModeName(), {}, 0, true);
+}
+
+void Backend::probeOpenaiModels(const QString &apiKeyInput, const QString &baseUrlInput) {
+    if (m_probingOpenaiModels)
+        return;
+    if (!apiKeyInput.trimmed().isEmpty() && apiKeyInput.trimmed() != m_config.openaiApiKey)
+        setOpenaiApiKey(apiKeyInput);
+    if (!baseUrlInput.trimmed().isEmpty() && baseUrlInput.trimmed() != m_config.openaiBaseUrl)
+        setOpenaiBaseUrl(baseUrlInput);
+
+    QString key = m_config.openaiApiKey.trimmed();
+    if (key.isEmpty())
+        key = qEnvironmentVariable("OPENAI_API_KEY").trimmed();
+    if (key.isEmpty()) {
+        m_openaiProbeStatus = tr("Enter an OpenAI API key first.");
+        emit modelProbeChanged();
+        return;
+    }
+
+    m_probingOpenaiModels = true;
+    m_openaiProbeStatus = tr("Probing models...");
+    emit modelProbeChanged();
+
+    const QUrl url = Pipeline::openAiModelsEndpointFromBase(m_config.openaiBaseUrl);
+    QNetworkRequest req(url);
+    req.setRawHeader("Authorization", QByteArrayLiteral("Bearer ") + key.toUtf8());
+    req.setTransferTimeout(15000);
+
+    QNetworkReply *reply = m_probeNam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString netErrStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        reply->deleteLater();
+
+        m_probingOpenaiModels = false;
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (netErr != QNetworkReply::NoError || httpStatus >= 400) {
+            QString msg = doc.object().value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+            if (msg.isEmpty())
+                msg = netErrStr;
+            m_openaiProbeStatus = tr("Probe failed: %1").arg(msg);
+            emit modelProbeChanged();
+            return;
+        }
+
+        const QStringList models = Pipeline::filterAndSortOpenAiVoiceModels(doc, m_config.openaiModel);
+        if (!models.isEmpty()) {
+            m_openaiModels = models;
+            if (m_config.openaiModel.trimmed().isEmpty())
+                setOpenaiModel(models.first());
+        }
+        m_openaiProbeStatus = tr("Found %1 voice model(s)").arg(models.size());
+        emit modelProbeChanged();
+    });
+}
+
+void Backend::probeGeminiModels(const QString &apiKeyInput) {
+    if (m_probingGeminiModels)
+        return;
+    if (!apiKeyInput.trimmed().isEmpty() && apiKeyInput.trimmed() != m_config.geminiApiKey)
+        setGeminiApiKey(apiKeyInput);
+
+    QString key = m_config.geminiApiKey.trimmed();
+    if (key.isEmpty())
+        key = qEnvironmentVariable("GEMINI_API_KEY").trimmed();
+    if (key.isEmpty())
+        key = qEnvironmentVariable("GOOGLE_API_KEY").trimmed();
+    if (key.isEmpty()) {
+        m_geminiProbeStatus = tr("Enter a Google API key first.");
+        emit modelProbeChanged();
+        return;
+    }
+
+    m_probingGeminiModels = true;
+    m_geminiProbeStatus = tr("Probing models...");
+    emit modelProbeChanged();
+
+    QString base = m_pipeline.tools().geminiBaseUrl.trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("https://generativelanguage.googleapis.com/v1beta");
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+
+    QNetworkRequest req{QUrl(base + QStringLiteral("/models?pageSize=100"))};
+    req.setRawHeader("x-goog-api-key", key.toUtf8());
+    req.setTransferTimeout(15000);
+
+    QNetworkReply *reply = m_probeNam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString netErrStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        reply->deleteLater();
+
+        m_probingGeminiModels = false;
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (netErr != QNetworkReply::NoError || httpStatus >= 400) {
+            QString msg = doc.object().value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+            if (msg.isEmpty())
+                msg = netErrStr;
+            m_geminiProbeStatus = tr("Probe failed: %1").arg(msg);
+            emit modelProbeChanged();
+            return;
+        }
+
+        const QStringList models = Pipeline::filterAndSortGeminiModels(doc, m_config.geminiModel);
+        if (!models.isEmpty()) {
+            m_geminiModels = models;
+            if (m_config.geminiModel.trimmed().isEmpty())
+                setGeminiModel(models.first());
+        }
+        m_geminiProbeStatus = tr("Found %1 Gemini model(s)").arg(models.size());
+        emit modelProbeChanged();
+    });
 }
 
 void Backend::addVocabularyTerm(const QString &term) {

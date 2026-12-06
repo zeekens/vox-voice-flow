@@ -24,6 +24,7 @@ struct ToolPaths {
     QString hyprctl = QStringLiteral("hyprctl");
     QString notifySend = QStringLiteral("notify-send");
     QString workerSocketPath;
+    QString geminiBaseUrl;
     bool forceHyprlandPaste = false;
 };
 
@@ -83,7 +84,7 @@ public:
     static void ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin);
     static void setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
                              const QString &state, const QString &modeName = {},
-                             const QString &message = {}, int timeoutMs = 0);
+                             const QString &message = {}, int timeoutMs = 0, bool preview = false);
     static RecordingState readRecordingState(const QString &statePath);
     static bool writeRecordingState(const QString &statePath, const RecordingState &state, QString *error = nullptr);
     static void clearRecordingState(const QString &statePath);
@@ -103,14 +104,22 @@ public:
     static QString buildAgyAudioPrompt(const QString &wavPath, const Mode &mode, const QString &language,
                                        const QStringList &terms, const QList<ReplacementRule> &replacements,
                                        bool verbatimOnly);
+    static QString buildGeminiAudioPrompt(const Mode &mode, const QString &language,
+                                          const QStringList &terms, const QList<ReplacementRule> &replacements,
+                                          bool verbatimOnly);
     static QString buildPostProcessPrompt(const QString &rawText, const Mode &mode, const QString &language,
                                           const QStringList &terms, const QList<ReplacementRule> &replacements);
     static QString cleanModelOutput(const QString &raw);
     static QString shellQuote(const QString &arg);
     static TokenUsage parseOpenAiUsage(const QJsonObject &responseObj, const QString &model,
                                        int fallbackDurationMs = 0);
+    static TokenUsage parseGeminiUsage(const QJsonObject &responseObj, const QString &model,
+                                       int fallbackDurationMs = 0);
     static TokenUsage parseCodexUsage(const QByteArray &stdOut, const QByteArray &stdErr,
                                       const QString &fallbackModel);
+    static QStringList filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, const QString &currentModel = {});
+    static QStringList filterAndSortGeminiModels(const QJsonDocument &doc, const QString &currentModel = {});
+    static QUrl openAiModelsEndpointFromBase(const QString &baseUrl);
     static QString compactPreview(const QString &text, int maxChars = 130);
 
 signals:
@@ -141,7 +150,9 @@ private:
     void startStage1();
     void runStage1Agy(const QString &audioPath, bool twoStage);
     void runStage1OpenAi(const QString &audioPath, const QString &apiKey, bool twoStage);
+    void runStage1Gemini(const QString &audioPath, const QString &apiKey, bool twoStage);
     void startStage2();
+    void runStage2Gemini(const QString &prompt, const QString &apiKey);
     void runAgyViaWorkerOrDirect(
         const QString &prompt, const QString &audioPath,
         std::function<void(bool ok, const QString &text, const QString &error, const TokenUsage &usage)> onDone);

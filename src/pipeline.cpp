@@ -61,6 +61,44 @@ QString formatProcessError(const QString &program, int exitCode, QProcess::ExitS
         .arg(detail.isEmpty() ? QString() : QStringLiteral(": ") + detail);
 }
 
+QString resolveGeminiApiKey(const AppConfig &config) {
+    QString key = config.geminiApiKey.trimmed();
+    if (!key.isEmpty())
+        return key;
+    key = qEnvironmentVariable("GEMINI_API_KEY").trimmed();
+    if (!key.isEmpty())
+        return key;
+    return qEnvironmentVariable("GOOGLE_API_KEY").trimmed();
+}
+
+QString resolveGeminiBaseUrl(const ToolPaths &tools) {
+    QString base = tools.geminiBaseUrl.trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("https://generativelanguage.googleapis.com/v1beta");
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    return base;
+}
+
+QString extractGeminiResponseText(const QJsonObject &obj) {
+    const QJsonArray candidates = obj.value(QStringLiteral("candidates")).toArray();
+    if (candidates.isEmpty())
+        return {};
+    const QJsonArray parts = candidates.first().toObject()
+                                 .value(QStringLiteral("content")).toObject()
+                                 .value(QStringLiteral("parts")).toArray();
+    QStringList chunks;
+    for (const QJsonValue &val : parts) {
+        const QJsonObject part = val.toObject();
+        if (part.value(QStringLiteral("thought")).toBool(false))
+            continue;
+        const QString text = part.value(QStringLiteral("text")).toString();
+        if (!text.isEmpty())
+            chunks << text;
+    }
+    return chunks.join(QString());
+}
+
 } // namespace
 
 Pipeline::Pipeline(const ToolPaths &tools, QObject *parent)
@@ -339,7 +377,23 @@ void Pipeline::startStage1() {
         return;
     }
 
-    if (backend == QLatin1String("agy")) {
+    if (backend == QLatin1String("agy") || backend == QLatin1String("gemini")) {
+        QString geminiKey;
+        if (backend == QLatin1String("gemini")) {
+            geminiKey = resolveGeminiApiKey(m_job->config);
+            if (geminiKey.isEmpty()) {
+                failJob(QStringLiteral("Gemini API key is not configured. Add it in Settings or set GEMINI_API_KEY."));
+                return;
+            }
+        }
+
+        auto launchStage1 = [this, backend, geminiKey, twoStage](const QString &audioPath) {
+            if (backend == QLatin1String("gemini"))
+                runStage1Gemini(audioPath, geminiKey, twoStage);
+            else
+                runStage1Agy(audioPath, twoStage);
+        };
+
         const QFileInfo wavInfo(m_job->wavPath);
         const bool shouldCompress = wavInfo.fileName().endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)
                                     && wavInfo.size() > kCompressMinWavBytes
@@ -355,16 +409,16 @@ void Pipeline::startStage1() {
 
             auto *ff = new QProcess(this);
             m_activeProcess = ff;
-            connect(ff, &QProcess::errorOccurred, this, [this, ff, twoStage](QProcess::ProcessError) {
+            connect(ff, &QProcess::errorOccurred, this, [this, ff, launchStage1](QProcess::ProcessError) {
                 if (ff != m_activeProcess)
                     return;
                 m_activeProcess = nullptr;
                 ff->deleteLater();
                 if (m_job)
-                    runStage1Agy(m_job->wavPath, twoStage);
+                    launchStage1(m_job->wavPath);
             });
             connect(ff, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-                    [this, ff, oggPath, twoStage](int exitCode, QProcess::ExitStatus exitStatus) {
+                    [this, ff, oggPath, launchStage1](int exitCode, QProcess::ExitStatus exitStatus) {
                         if (ff != m_activeProcess) {
                             ff->deleteLater();
                             return;
@@ -376,11 +430,11 @@ void Pipeline::startStage1() {
                         const QFileInfo oggInfo(oggPath);
                         if (exitStatus == QProcess::NormalExit && exitCode == 0 && oggInfo.exists()
                             && oggInfo.size() > 0) {
-                            runStage1Agy(oggPath, twoStage);
+                            launchStage1(oggPath);
                         } else {
                             QFile::remove(oggPath);
                             m_job->compressedAudioPath.clear();
-                            runStage1Agy(m_job->wavPath, twoStage);
+                            launchStage1(m_job->wavPath);
                         }
                     });
             ff->start(m_tools.ffmpeg,
@@ -388,16 +442,16 @@ void Pipeline::startStage1() {
                        QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libopus"),
                        QStringLiteral("-b:a"), QStringLiteral("24k"), QStringLiteral("-application"),
                        QStringLiteral("voip"), oggPath});
-            attachProcessTimeout(ff, kFfmpegTimeoutMs, [this, oggPath, twoStage]() {
+            attachProcessTimeout(ff, kFfmpegTimeoutMs, [this, oggPath, launchStage1]() {
                 QFile::remove(oggPath);
                 if (m_job) {
                     m_job->compressedAudioPath.clear();
-                    runStage1Agy(m_job->wavPath, twoStage);
+                    launchStage1(m_job->wavPath);
                 }
             });
             return;
         }
-        runStage1Agy(m_job->wavPath, twoStage);
+        launchStage1(m_job->wavPath);
         return;
     }
 
@@ -617,6 +671,89 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
     });
 }
 
+void Pipeline::runStage1Gemini(const QString &audioPath, const QString &apiKey, bool twoStage) {
+    if (!m_job)
+        return;
+
+    QFile audioFile(audioPath);
+    if (!audioFile.open(QIODevice::ReadOnly)) {
+        failJob(QStringLiteral("Failed to read audio file: ") + audioFile.errorString());
+        return;
+    }
+    const QByteArray audioBytes = audioFile.readAll();
+    audioFile.close();
+
+    const QString model = m_job->config.geminiModel.trimmed().isEmpty()
+                              ? QStringLiteral("gemini-2.5-flash")
+                              : m_job->config.geminiModel.trimmed();
+    const QString prompt = buildGeminiAudioPrompt(m_job->mode, m_job->language, m_job->config.vocabularyTerms,
+                                                  m_job->config.replacements, twoStage);
+
+    const bool isOgg = audioPath.endsWith(QStringLiteral(".ogg"), Qt::CaseInsensitive);
+    const QString mime = isOgg ? QStringLiteral("audio/ogg") : QStringLiteral("audio/wav");
+
+    QJsonObject inlineData;
+    inlineData.insert(QStringLiteral("mimeType"), mime);
+    inlineData.insert(QStringLiteral("data"), QString::fromLatin1(audioBytes.toBase64()));
+
+    QJsonArray parts;
+    parts.append(QJsonObject{{QStringLiteral("text"), prompt}});
+    parts.append(QJsonObject{{QStringLiteral("inlineData"), inlineData}});
+
+    QJsonObject body;
+    body.insert(QStringLiteral("contents"), QJsonArray{QJsonObject{{QStringLiteral("parts"), parts}}});
+
+    const QUrl url(resolveGeminiBaseUrl(m_tools) + QStringLiteral("/models/")
+                   + QString::fromUtf8(QUrl::toPercentEncoding(model)) + QStringLiteral(":generateContent"));
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("x-goog-api-key", apiKey.toUtf8());
+    request.setTransferTimeout(60000);
+
+    QNetworkReply *reply = m_nam.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    m_activeReply = reply;
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, model, twoStage]() {
+        if (reply != m_activeReply) {
+            reply->deleteLater();
+            return;
+        }
+        m_activeReply.clear();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString netErrStr = reply->errorString();
+        const QByteArray respBytes = reply->readAll();
+        reply->deleteLater();
+
+        if (!m_job)
+            return;
+
+        const QJsonDocument doc = QJsonDocument::fromJson(respBytes);
+        const QJsonObject obj = doc.object();
+
+        if (netErr != QNetworkReply::NoError || httpStatus >= 400) {
+            QString msg = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+            if (msg.isEmpty())
+                msg = netErrStr;
+            failJob(QStringLiteral("Gemini transcription failed: ") + msg);
+            return;
+        }
+
+        const QString text = cleanModelOutput(extractGeminiResponseText(obj));
+        if (text.isEmpty() || text.compare(QStringLiteral("[no speech]"), Qt::CaseInsensitive) == 0) {
+            failJob(QStringLiteral("No speech detected in recording."));
+            return;
+        }
+
+        m_job->usages.append(parseGeminiUsage(obj, model, m_job->durationMs));
+        m_job->rawText = text;
+        if (twoStage)
+            startStage2();
+        else
+            finishWithText(text);
+    });
+}
+
 void Pipeline::startStage2() {
     if (!m_job)
         return;
@@ -626,6 +763,16 @@ void Pipeline::startStage2() {
     const QString backend = m_job->postProcessBackend;
     const QString prompt = buildPostProcessPrompt(m_job->rawText, m_job->mode, m_job->language,
                                                   m_job->config.vocabularyTerms, m_job->config.replacements);
+
+    if (backend == QLatin1String("gemini")) {
+        const QString apiKey = resolveGeminiApiKey(m_job->config);
+        if (apiKey.isEmpty()) {
+            failJob(QStringLiteral("Gemini API key is not configured. Add it in Settings or set GEMINI_API_KEY."));
+            return;
+        }
+        runStage2Gemini(prompt, apiKey);
+        return;
+    }
 
     if (backend == QLatin1String("agy")) {
         runAgyViaWorkerOrDirect(prompt, QString(), [this](bool ok, const QString &raw, const QString &err,
@@ -750,6 +897,66 @@ void Pipeline::startStage2() {
     proc->closeWriteChannel();
     attachProcessTimeout(proc, kSubprocessTimeoutMs, [this, program]() {
         failJob(QStringLiteral("%1 timed out.").arg(program));
+    });
+}
+
+void Pipeline::runStage2Gemini(const QString &prompt, const QString &apiKey) {
+    if (!m_job)
+        return;
+
+    const QString model = m_job->config.geminiModel.trimmed().isEmpty()
+                              ? QStringLiteral("gemini-2.5-flash")
+                              : m_job->config.geminiModel.trimmed();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("contents"),
+                QJsonArray{QJsonObject{{QStringLiteral("parts"),
+                                        QJsonArray{QJsonObject{{QStringLiteral("text"), prompt}}}}}});
+
+    const QUrl url(resolveGeminiBaseUrl(m_tools) + QStringLiteral("/models/")
+                   + QString::fromUtf8(QUrl::toPercentEncoding(model)) + QStringLiteral(":generateContent"));
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("x-goog-api-key", apiKey.toUtf8());
+    request.setTransferTimeout(60000);
+
+    QNetworkReply *reply = m_nam.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    m_activeReply = reply;
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, model]() {
+        if (reply != m_activeReply) {
+            reply->deleteLater();
+            return;
+        }
+        m_activeReply.clear();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString netErrStr = reply->errorString();
+        const QByteArray respBytes = reply->readAll();
+        reply->deleteLater();
+
+        if (!m_job)
+            return;
+
+        const QJsonDocument doc = QJsonDocument::fromJson(respBytes);
+        const QJsonObject obj = doc.object();
+
+        if (netErr != QNetworkReply::NoError || httpStatus >= 400) {
+            QString msg = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+            if (msg.isEmpty())
+                msg = netErrStr;
+            failJob(QStringLiteral("Gemini post-processing failed: ") + msg);
+            return;
+        }
+
+        const QString output = cleanModelOutput(extractGeminiResponseText(obj));
+        if (output.isEmpty()) {
+            failJob(QStringLiteral("Gemini returned empty output."));
+            return;
+        }
+
+        m_job->usages.append(parseGeminiUsage(obj, model, 0));
+        finishWithText(output);
     });
 }
 
@@ -1217,8 +1424,8 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
 
 void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
                             const QString &state, const QString &modeName,
-                            const QString &message, int timeoutMs) {
-    if (!config.borderGlow && state != QLatin1String("hide"))
+                            const QString &message, int timeoutMs, bool preview) {
+    if (!config.borderGlow && state != QLatin1String("hide") && !preview)
         return;
     if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
         && qEnvironmentVariableIsEmpty("DISPLAY")
@@ -1232,6 +1439,13 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     if (!message.isEmpty())
         req.insert(QStringLiteral("message"), message);
     req.insert(QStringLiteral("intensity"), qBound(0.10, config.glowIntensity, 1.00));
+    req.insert(QStringLiteral("inset"), qBound(0.0, config.glowInset, 40.0));
+    req.insert(QStringLiteral("cornerRadius"), qBound(0.0, config.glowCornerRadius, 120.0));
+    req.insert(QStringLiteral("borderScale"), qBound(0.30, config.glowBorderScale, 1.30));
+    req.insert(QStringLiteral("orbitSpeed"), qBound(0.05, config.glowOrbitSpeed, 1.50));
+    req.insert(QStringLiteral("fadeMs"), qBound(200, config.glowFadeMs, 2500));
+    if (preview)
+        req.insert(QStringLiteral("preview"), true);
     if (timeoutMs > 0)
         req.insert(QStringLiteral("timeoutMs"), timeoutMs);
 
@@ -1266,7 +1480,14 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
         QFile::remove(desiredPath);
         QStringList args{QStringLiteral("glow"),
                          QStringLiteral("--phase"), state,
-                         QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2)};
+                         QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2),
+                         QStringLiteral("--inset"), QString::number(qBound(0.0, config.glowInset, 40.0), 'f', 1),
+                         QStringLiteral("--corner"), QString::number(qBound(0.0, config.glowCornerRadius, 120.0), 'f', 1),
+                         QStringLiteral("--border-scale"), QString::number(qBound(0.30, config.glowBorderScale, 1.30), 'f', 2),
+                         QStringLiteral("--orbit-speed"), QString::number(qBound(0.05, config.glowOrbitSpeed, 1.50), 'f', 2),
+                         QStringLiteral("--fade-ms"), QString::number(qBound(200, config.glowFadeMs, 2500))};
+        if (preview)
+            args << QStringLiteral("--preview");
         if (!modeName.isEmpty())
             args << QStringLiteral("--mode") << modeName;
         if (!message.isEmpty())
@@ -1505,6 +1726,28 @@ QString Pipeline::buildAgyAudioPrompt(const QString &wavPath, const Mode &mode, 
     return lines.join(QStringLiteral("\n\n"));
 }
 
+QString Pipeline::buildGeminiAudioPrompt(const Mode &mode, const QString &language,
+                                         const QStringList &terms, const QList<ReplacementRule> &replacements,
+                                         bool verbatimOnly) {
+    QStringList lines;
+    if (verbatimOnly) {
+        lines << QStringLiteral("Transcribe the attached spoken audio faithfully word-for-word.");
+    } else {
+        lines << QStringLiteral("Transcribe the attached spoken audio and apply the \"%1\" mode instructions below.")
+                     .arg(mode.name);
+        lines << QStringLiteral("Mode instructions: ") + mode.prompt;
+    }
+    lines << buildLanguageDirective(language);
+    const QString vocab = buildVocabularySection(terms, replacements);
+    if (!vocab.isEmpty())
+        lines << vocab;
+    lines << QStringLiteral("If the audio contains only silence or no intelligible speech, output exactly: "
+                            "[no speech]");
+    lines << QStringLiteral("Output ONLY the final text. Do not include commentary, labels, markdown code fences, "
+                            "or surrounding quotation marks.");
+    return lines.join(QStringLiteral("\n\n"));
+}
+
 QString Pipeline::buildPostProcessPrompt(const QString &rawText, const Mode &mode, const QString &language,
                                          const QStringList &terms, const QList<ReplacementRule> &replacements) {
     QStringList lines;
@@ -1566,6 +1809,42 @@ TokenUsage Pipeline::parseOpenAiUsage(const QJsonObject &responseObj, const QStr
     return usage;
 }
 
+TokenUsage Pipeline::parseGeminiUsage(const QJsonObject &responseObj, const QString &model, int fallbackDurationMs) {
+    TokenUsage usage;
+    usage.backend = QStringLiteral("gemini");
+    usage.model = model.trimmed().isEmpty() ? QStringLiteral("gemini-2.5-flash") : model.trimmed();
+
+    const QJsonObject meta = responseObj.value(QStringLiteral("usageMetadata")).toObject();
+    usage.inputTokens = meta.value(QStringLiteral("promptTokenCount")).toInteger(
+        meta.value(QStringLiteral("prompt_token_count")).toInteger());
+    const qint64 candidatesTok = meta.value(QStringLiteral("candidatesTokenCount")).toInteger(
+        meta.value(QStringLiteral("candidates_token_count")).toInteger());
+    const qint64 thoughtsTok = meta.value(QStringLiteral("thoughtsTokenCount")).toInteger(
+        meta.value(QStringLiteral("thoughts_token_count")).toInteger());
+    usage.outputTokens = candidatesTok + thoughtsTok;
+    usage.totalTokens = meta.value(QStringLiteral("totalTokenCount")).toInteger(
+        meta.value(QStringLiteral("total_token_count")).toInteger());
+    if (usage.totalTokens <= 0)
+        usage.totalTokens = usage.inputTokens + usage.outputTokens;
+
+    QJsonArray details = meta.value(QStringLiteral("promptTokensDetails")).toArray();
+    if (details.isEmpty())
+        details = meta.value(QStringLiteral("prompt_tokens_details")).toArray();
+    for (const QJsonValue &val : details) {
+        const QJsonObject d = val.toObject();
+        const QString modality = d.value(QStringLiteral("modality")).toString().toUpper();
+        const qint64 count = d.value(QStringLiteral("tokenCount")).toInteger(
+            d.value(QStringLiteral("token_count")).toInteger());
+        if (modality == QLatin1String("AUDIO"))
+            usage.audioInputTokens += count;
+        else if (modality == QLatin1String("TEXT"))
+            usage.textInputTokens += count;
+    }
+
+    usage.audioSeconds = fallbackDurationMs > 0 ? fallbackDurationMs / 1000.0 : 0.0;
+    return usage;
+}
+
 TokenUsage Pipeline::parseCodexUsage(const QByteArray &stdOut, const QByteArray &stdErr,
                                      const QString &fallbackModel) {
     TokenUsage usage;
@@ -1613,6 +1892,136 @@ TokenUsage Pipeline::parseCodexUsage(const QByteArray &stdOut, const QByteArray 
     if (usage.totalTokens <= 0)
         usage.totalTokens = usage.inputTokens + usage.outputTokens;
     return usage;
+}
+
+QUrl Pipeline::openAiModelsEndpointFromBase(const QString &baseUrl) {
+    QString trimmed = baseUrl.trimmed();
+    if (trimmed.isEmpty())
+        trimmed = QStringLiteral("https://api.openai.com/v1/audio/transcriptions");
+    QUrl url(trimmed);
+    QString path = url.path();
+    while (path.endsWith(QLatin1Char('/')))
+        path.chop(1);
+    if (path.endsWith(QStringLiteral("/audio/transcriptions")))
+        path.chop(QStringLiteral("/audio/transcriptions").size());
+    else if (path.endsWith(QStringLiteral("/audio/translations")))
+        path.chop(QStringLiteral("/audio/translations").size());
+    else if (path.endsWith(QStringLiteral("/transcriptions")))
+        path.chop(QStringLiteral("/transcriptions").size());
+    else if (path.endsWith(QStringLiteral("/models")))
+        return url;
+    path += QStringLiteral("/models");
+    url.setPath(path);
+    url.setQuery(QString());
+    return url;
+}
+
+QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, const QString &currentModel) {
+    const QJsonArray arr = doc.object().value(QStringLiteral("data")).toArray();
+    QStringList allIds;
+    QStringList voiceIds;
+
+    auto rankOf = [](const QString &id) -> int {
+        const QString lower = id.toLower();
+        if (lower == QLatin1String("gpt-4o-transcribe"))
+            return 0;
+        if (lower == QLatin1String("gpt-4o-mini-transcribe"))
+            return 1;
+        if (lower == QLatin1String("gpt-4o-transcribe-diarize"))
+            return 2;
+        if (lower == QLatin1String("whisper-1"))
+            return 3;
+        if (lower.contains(QStringLiteral("transcribe")))
+            return 4;
+        if (lower.contains(QStringLiteral("whisper")))
+            return 5;
+        if (lower.contains(QStringLiteral("stt")) || lower.contains(QStringLiteral("asr")))
+            return 6;
+        if (lower.contains(QStringLiteral("audio")) && !lower.contains(QStringLiteral("tts")))
+            return 7;
+        return 100;
+    };
+
+    for (const QJsonValue &val : arr) {
+        const QString id = val.toObject().value(QStringLiteral("id")).toString().trimmed();
+        if (id.isEmpty() || allIds.contains(id))
+            continue;
+        allIds.append(id);
+        const QString lower = id.toLower();
+        if (lower.contains(QStringLiteral("tts")) && !lower.contains(QStringLiteral("transcribe")))
+            continue;
+        if (rankOf(id) < 100)
+            voiceIds.append(id);
+    }
+
+    QStringList result = voiceIds.isEmpty() ? allIds : voiceIds;
+    std::sort(result.begin(), result.end(), [&](const QString &a, const QString &b) {
+        const int ra = rankOf(a);
+        const int rb = rankOf(b);
+        if (ra != rb)
+            return ra < rb;
+        return a < b;
+    });
+
+    const QString cur = currentModel.trimmed();
+    if (!cur.isEmpty() && !result.contains(cur))
+        result.prepend(cur);
+    return result;
+}
+
+QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const QString &currentModel) {
+    const QJsonArray arr = doc.object().value(QStringLiteral("models")).toArray();
+    QStringList models;
+
+    auto rankOf = [](const QString &id) -> int {
+        const QString lower = id.toLower();
+        if (lower.contains(QStringLiteral("flash-lite")))
+            return 2;
+        if (lower.contains(QStringLiteral("flash")))
+            return 1;
+        if (lower.contains(QStringLiteral("pro")))
+            return 3;
+        return 10;
+    };
+
+    for (const QJsonValue &val : arr) {
+        const QJsonObject m = val.toObject();
+        QString name = m.value(QStringLiteral("name")).toString().trimmed();
+        if (name.startsWith(QStringLiteral("models/")))
+            name = name.mid(QStringLiteral("models/").size());
+        if (name.isEmpty())
+            continue;
+        const QString lower = name.toLower();
+        if (!lower.contains(QStringLiteral("gemini")))
+            continue;
+        if (lower.contains(QStringLiteral("embedding")) || lower.contains(QStringLiteral("imagen"))
+            || lower.contains(QStringLiteral("veo")) || lower.contains(QStringLiteral("-tts")))
+            continue;
+
+        const QJsonArray methods = m.value(QStringLiteral("supportedGenerationMethods")).toArray();
+        bool supportsGenerate = methods.isEmpty();
+        for (const QJsonValue &mv : methods) {
+            if (mv.toString() == QLatin1String("generateContent")) {
+                supportsGenerate = true;
+                break;
+            }
+        }
+        if (supportsGenerate && !models.contains(name))
+            models.append(name);
+    }
+
+    std::sort(models.begin(), models.end(), [&](const QString &a, const QString &b) {
+        const int ra = rankOf(a);
+        const int rb = rankOf(b);
+        if (ra != rb)
+            return ra < rb;
+        return a > b;
+    });
+
+    const QString cur = currentModel.trimmed();
+    if (!cur.isEmpty() && !models.contains(cur))
+        models.prepend(cur);
+    return models;
 }
 
 QString Pipeline::compactPreview(const QString &text, int maxChars) {

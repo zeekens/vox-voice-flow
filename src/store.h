@@ -64,6 +64,8 @@ struct AppConfig {
     QString openaiApiKey;
     QString openaiModel = QStringLiteral("gpt-4o-mini-transcribe");
     QString openaiBaseUrl = QStringLiteral("https://api.openai.com/v1/audio/transcriptions");
+    QString geminiApiKey;
+    QString geminiModel = QStringLiteral("gemini-2.5-flash");
     QString customSttCommand;
     QString language = QStringLiteral("auto");
     QString activeModeId = QStringLiteral("clean");
@@ -71,6 +73,11 @@ struct AppConfig {
     bool notifyOnEvents = true;
     bool borderGlow = true;
     double glowIntensity = 0.75;
+    double glowInset = 12.0;
+    double glowCornerRadius = 42.0;
+    double glowBorderScale = 0.60;
+    double glowOrbitSpeed = 0.30;
+    int glowFadeMs = 1000;
     QList<Mode> modes;
     QStringList vocabularyTerms;
     QList<ReplacementRule> replacements;
