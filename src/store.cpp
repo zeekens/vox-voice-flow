@@ -8,10 +8,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
+
+#include <unistd.h>
 
 namespace {
 
@@ -48,8 +51,11 @@ QString resolveRuntimeDir(const QString &overrideDir) {
     if (!env.isEmpty())
         return env;
     QString base = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (base.isEmpty())
-        base = QDir::tempPath();
+    if (base.isEmpty()) {
+        base = QDir::tempPath() + QStringLiteral("/vox-") + QString::number(::getuid());
+        QDir().mkpath(base);
+        QFile::setPermissions(base, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
     return base;
 }
 
@@ -281,11 +287,8 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     }
     obj.insert(QStringLiteral("replacements"), replacementsArray);
 
-    if (!writeJsonAtomic(configPath(), QJsonDocument(obj).toJson(QJsonDocument::Indented), error))
-        return false;
-    if (!config.openaiApiKey.trimmed().isEmpty())
-        QFile::setPermissions(configPath(), QFile::ReadOwner | QFile::WriteOwner);
-    return true;
+    const bool hasKey = !config.openaiApiKey.trimmed().isEmpty();
+    return writeJsonAtomic(configPath(), QJsonDocument(obj).toJson(QJsonDocument::Indented), error, hasKey);
 }
 
 QList<HistoryEntry> Store::loadHistory() const {
@@ -372,6 +375,14 @@ bool Store::saveHistory(const QList<HistoryEntry> &entries, QString *error) cons
 }
 
 bool Store::appendHistory(const HistoryEntry &entry, QString *error) const {
+    QDir().mkpath(m_dataDir);
+    QLockFile lock(m_dataDir + QStringLiteral("/vox-data.lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(3000)) {
+        if (error)
+            *error = QStringLiteral("Timed out locking Vox data directory.");
+        return false;
+    }
     QList<HistoryEntry> entries = loadHistory();
     entries.prepend(entry);
     while (entries.size() > kMaxHistoryEntries)
@@ -440,6 +451,15 @@ bool Store::saveUsage(const QList<ModelUsageStats> &stats, QString *error) const
 bool Store::recordUsage(const QList<TokenUsage> &events, QString *error) const {
     if (events.isEmpty())
         return true;
+
+    QDir().mkpath(m_dataDir);
+    QLockFile lock(m_dataDir + QStringLiteral("/vox-data.lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(3000)) {
+        if (error)
+            *error = QStringLiteral("Timed out locking Vox data directory.");
+        return false;
+    }
 
     QList<ModelUsageStats> stats = loadUsage();
     const QString now = QDateTime::currentDateTime().toString(Qt::ISODate);
@@ -512,13 +532,15 @@ QString Store::applyReplacements(const QString &text, const QList<ReplacementRul
     return result;
 }
 
-bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString *error) {
+bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString *error, bool ownerOnly) {
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
         if (error)
             *error = QStringLiteral("Failed to create directory: ") + info.absolutePath();
         return false;
     }
+    if (ownerOnly)
+        QFile::setPermissions(info.absolutePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly)) {
@@ -526,6 +548,8 @@ bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString
             *error = file.errorString();
         return false;
     }
+    if (ownerOnly)
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     if (file.write(data) != data.size()) {
         file.cancelWriting();
         if (error)
@@ -537,5 +561,7 @@ bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString
             *error = file.errorString();
         return false;
     }
+    if (ownerOnly)
+        QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
     return true;
 }

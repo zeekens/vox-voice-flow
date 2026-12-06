@@ -7,9 +7,12 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QSet>
 #include <QUuid>
 #include <QVariantMap>
+
+#include <memory>
 
 namespace {
 
@@ -26,6 +29,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
       m_store(store),
       m_pipeline(resolveBackendTools(m_store, tools), this) {
     m_config = m_store.loadConfig();
+    QFile cfgFile(m_store.configPath());
+    if (cfgFile.open(QIODevice::ReadOnly))
+        m_lastConfigBytes = cfgFile.readAll();
     m_history = m_store.loadHistory();
     m_usage = m_store.loadUsage();
     m_selectedHistoryIndex = m_history.isEmpty() ? -1 : 0;
@@ -102,7 +108,7 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
             if (m_config.borderGlow) {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                                       QStringLiteral("error"), activeModeName(), error, 0, 4500);
+                                       QStringLiteral("error"), activeModeName(), error, 4500);
             } else {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                        QStringLiteral("hide"));
@@ -149,6 +155,11 @@ bool Backend::startIpcServer() {
     const QString sockPath = m_store.socketPath();
     QDir().mkpath(QFileInfo(sockPath).absolutePath());
 
+    QLockFile lock(sockPath + QStringLiteral(".lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(500))
+        return false;
+
     QLocalSocket probe;
     probe.connectToServer(sockPath);
     if (probe.waitForConnected(150)) {
@@ -157,13 +168,26 @@ bool Backend::startIpcServer() {
     }
     QLocalServer::removeServer(sockPath);
 
+    m_ipcServer.setSocketOptions(QLocalServer::UserAccessOption);
     if (!m_ipcServer.listen(sockPath))
         return false;
 
+    struct IpcClientState {
+        QByteArray buf;
+        bool handled = false;
+    };
     connect(&m_ipcServer, &QLocalServer::newConnection, this, [this]() {
         while (QLocalSocket *client = m_ipcServer.nextPendingConnection()) {
-            connect(client, &QLocalSocket::readyRead, this, [this, client]() {
-                const QString cmd = QString::fromUtf8(client->readAll()).trimmed();
+            auto state = std::make_shared<IpcClientState>();
+            connect(client, &QLocalSocket::readyRead, client, [this, client, state]() {
+                if (state->handled)
+                    return;
+                state->buf.append(client->readAll());
+                const qsizetype nl = state->buf.indexOf('\n');
+                if (nl < 0)
+                    return;
+                state->handled = true;
+                const QString cmd = QString::fromUtf8(state->buf.left(nl)).trimmed();
                 handleIpcCommand(cmd);
                 client->write("ok\n");
                 client->flush();
@@ -312,14 +336,14 @@ void Backend::toggleRecording() {
         m_pipeline.stopRecording();
         return;
     }
-    if (m_busy)
+    if (m_busy || m_pipeline.isRecording())
         return;
 
     m_activeWavPath = m_store.runtimeDir() + QStringLiteral("/vox-gui-")
                       + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
+    m_pipeline.startRecording(m_activeWavPath);
     if (m_pipeline.tools().agy == QLatin1String("agy") && !m_pipeline.tools().workerSocketPath.isEmpty())
         Pipeline::ensureWarmWorker(m_store, m_config, QCoreApplication::applicationFilePath());
-    m_pipeline.startRecording(m_activeWavPath);
 }
 
 void Backend::cancelOperation() {
@@ -527,6 +551,10 @@ void Backend::setBorderGlow(bool enabled) {
         return;
     m_config.borderGlow = enabled;
     persistConfig();
+    if (!enabled && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               QStringLiteral("hide"));
+    }
     emit configChanged();
 }
 
@@ -656,6 +684,9 @@ void Backend::processTestText(const QString &text, const QString &modeId, const 
 void Backend::persistConfig() {
     m_lastOwnWriteMs = QDateTime::currentMSecsSinceEpoch();
     m_store.saveConfig(m_config);
+    QFile cfgFile(m_store.configPath());
+    if (cfgFile.open(QIODevice::ReadOnly))
+        m_lastConfigBytes = cfgFile.readAll();
     armWatchers();
 }
 
@@ -680,8 +711,15 @@ void Backend::armWatchers() {
 
 void Backend::reloadFromDisk() {
     armWatchers();
-    m_config = m_store.loadConfig();
-    emit configChanged();
+    QByteArray currentConfigBytes;
+    QFile cfgFile(m_store.configPath());
+    if (cfgFile.open(QIODevice::ReadOnly))
+        currentConfigBytes = cfgFile.readAll();
+    if (currentConfigBytes != m_lastConfigBytes) {
+        m_lastConfigBytes = currentConfigBytes;
+        m_config = m_store.loadConfig();
+        emit configChanged();
+    }
 
     m_history = m_store.loadHistory();
     emit historyChanged();
@@ -741,12 +779,10 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         setSelectedHistoryIndex(0);
         setStatus(false, false, QStringLiteral("idle"));
 
-        const QString preview = Pipeline::compactPreview(result.finalText, 130);
-        const qint64 tokens = Pipeline::sumUsageTokens(result.usages);
         if (isGuiBin) {
-            if (m_config.borderGlow && m_lastRunWasPaste) {
+            if (m_config.borderGlow) {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                                       QStringLiteral("done"), result.modeName, preview, tokens, 2800);
+                                       QStringLiteral("done"));
             } else {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                        QStringLiteral("hide"));
@@ -759,7 +795,7 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         if (isGuiBin) {
             if (m_config.borderGlow) {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
-                                       QStringLiteral("error"), activeModeName(), result.error, 0, 4500);
+                                       QStringLiteral("error"), activeModeName(), result.error, 4500);
             } else {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                        QStringLiteral("hide"));

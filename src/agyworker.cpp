@@ -5,10 +5,13 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 
 namespace {
 
 constexpr int kRequestTimeoutMs = 95000;
+constexpr int kWarmupTimeoutMs = 20000;
+constexpr int kMaxConsecutiveStartFailures = 2;
 
 } // namespace
 
@@ -43,6 +46,17 @@ AgyWorker::AgyWorker(const QString &socketPath, const QString &runtimeDir, const
         const QString nextModel = m_pendingQueue.isEmpty() ? m_currentModel : m_pendingQueue.first().model;
         recycleAgy(nextModel);
     });
+
+    m_warmupTimer.setSingleShot(true);
+    m_warmupTimer.setInterval(kWarmupTimeoutMs);
+    connect(&m_warmupTimer, &QTimer::timeout, this, [this]() {
+        if (m_state != State::Starting && m_state != State::Warming)
+            return;
+        killAgy();
+        failAllPending(QStringLiteral("agy worker warmup timed out."));
+        if (m_idleTimeoutMs > 0 && m_server.isListening() && m_pendingQueue.isEmpty())
+            m_idleTimer.start();
+    });
 }
 
 AgyWorker::~AgyWorker() {
@@ -52,6 +66,11 @@ AgyWorker::~AgyWorker() {
 bool AgyWorker::start(const QString &initialModel) {
     QDir().mkpath(QFileInfo(m_socketPath).absolutePath());
 
+    QLockFile lock(m_socketPath + QStringLiteral(".lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(500))
+        return false;
+
     QLocalSocket probe;
     probe.connectToServer(m_socketPath);
     if (probe.waitForConnected(100)) {
@@ -60,9 +79,11 @@ bool AgyWorker::start(const QString &initialModel) {
     }
     QLocalServer::removeServer(m_socketPath);
 
+    m_server.setSocketOptions(QLocalServer::UserAccessOption);
     if (!m_server.listen(m_socketPath))
         return false;
 
+    m_consecutiveStartFailures = 0;
     connect(&m_server, &QLocalServer::newConnection, this, &AgyWorker::handleNewConnection);
     spawnAgy(initialModel);
     if (m_idleTimeoutMs > 0)
@@ -72,6 +93,7 @@ bool AgyWorker::start(const QString &initialModel) {
 
 void AgyWorker::stop() {
     m_idleTimer.stop();
+    m_warmupTimer.stop();
     m_requestTimer.stop();
     if (m_server.isListening()) {
         m_server.close();
@@ -158,6 +180,7 @@ void AgyWorker::spawnAgy(const QString &model) {
     m_currentModel = model.trimmed();
     m_turns = 0;
     m_state = State::Starting;
+    m_warmupTimer.start();
 
     auto *proc = new QProcess(this);
     m_agy = proc;
@@ -186,12 +209,16 @@ void AgyWorker::spawnAgy(const QString &model) {
             m_agy = nullptr;
             proc->deleteLater();
             m_state = State::Idle;
+            m_warmupTimer.stop();
             m_requestTimer.stop();
+            ++m_consecutiveStartFailures;
             if (m_activeClient) {
                 replyAndClose(m_activeClient, {{QStringLiteral("ok"), false}, {QStringLiteral("error"), msg}});
                 m_activeClient.clear();
             }
             failAllPending(msg);
+            if (m_idleTimeoutMs > 0 && m_server.isListening() && m_pendingQueue.isEmpty())
+                m_idleTimer.start();
         }
     });
 
@@ -201,11 +228,18 @@ void AgyWorker::spawnAgy(const QString &model) {
                     proc->deleteLater();
                     return;
                 }
+                const bool exitedBeforeReady = (m_state == State::Starting || m_state == State::Warming);
                 const QString stderrText = QString::fromUtf8(m_stderrBuf).trimmed();
                 m_agy = nullptr;
                 proc->deleteLater();
                 m_state = State::Idle;
+                m_warmupTimer.stop();
                 m_requestTimer.stop();
+
+                if (exitedBeforeReady)
+                    ++m_consecutiveStartFailures;
+                else
+                    m_consecutiveStartFailures = 0;
 
                 const QString errMsg = stderrText.isEmpty()
                                            ? QStringLiteral("agy worker exited unexpectedly (code %1).").arg(exitCode)
@@ -216,8 +250,14 @@ void AgyWorker::spawnAgy(const QString &model) {
                     m_activeClient.clear();
                 }
                 if (!m_pendingQueue.isEmpty()) {
-                    const QString nextModel = m_pendingQueue.first().model;
-                    spawnAgy(nextModel);
+                    if (m_consecutiveStartFailures >= kMaxConsecutiveStartFailures) {
+                        failAllPending(errMsg);
+                        if (m_idleTimeoutMs > 0 && m_server.isListening())
+                            m_idleTimer.start();
+                    } else {
+                        const QString nextModel = m_pendingQueue.first().model;
+                        spawnAgy(nextModel);
+                    }
                 } else if (m_idleTimeoutMs > 0 && m_server.isListening()) {
                     m_idleTimer.start();
                 }
@@ -227,6 +267,7 @@ void AgyWorker::spawnAgy(const QString &model) {
 }
 
 void AgyWorker::killAgy() {
+    m_warmupTimer.stop();
     if (!m_agy) {
         m_state = State::Idle;
         return;
@@ -350,7 +391,9 @@ void AgyWorker::handleAgyLine(const QByteArray &line) {
     const QString errorText = result.value(QStringLiteral("error")).toString();
 
     if (m_state == State::Warming) {
+        m_warmupTimer.stop();
         if (status == QLatin1String("SUCCESS")) {
+            m_consecutiveStartFailures = 0;
             m_state = State::Ready;
             m_turns = 0;
             dispatchNext();
@@ -358,6 +401,8 @@ void AgyWorker::handleAgyLine(const QByteArray &line) {
             const QString msg = errorText.isEmpty() ? QStringLiteral("agy warmup failed.") : errorText;
             killAgy();
             failAllPending(msg);
+            if (m_idleTimeoutMs > 0 && m_server.isListening() && m_pendingQueue.isEmpty())
+                m_idleTimer.start();
         }
         return;
     }

@@ -27,6 +27,9 @@ constexpr qint64 kMinWavBytes = 44;
 constexpr qint64 kCompressMinWavBytes = 4096;
 constexpr int kStopTailGraceMs = 200;
 constexpr int kWorkerReplyTimeoutMs = 95000;
+constexpr int kFfmpegTimeoutMs = 15000;
+constexpr int kSubprocessTimeoutMs = 95000;
+constexpr int kDeliveryTimeoutMs = 3000;
 
 QString parseSuperwhisperOutput(const QByteArray &rawBytes) {
     const QString trimmed = QString::fromUtf8(rawBytes).trimmed();
@@ -169,6 +172,7 @@ void Pipeline::stopRecording() {
 }
 
 void Pipeline::cancel() {
+    ++m_jobGeneration;
     if (m_recordProcess) {
         m_stoppingRecording = false;
         QProcess *proc = m_recordProcess;
@@ -181,6 +185,7 @@ void Pipeline::cancel() {
         proc->deleteLater();
     }
     cleanupActiveProcess();
+    cleanupDelivery();
     releaseJob();
 }
 
@@ -201,6 +206,7 @@ void Pipeline::runAudioPipeline(const QString &wavPath, const AppConfig &config,
         return;
     }
 
+    ++m_jobGeneration;
     m_job = std::make_unique<Job>();
     m_job->config = config;
     m_job->mode = Store::findMode(config, modeOverride.isEmpty() ? config.activeModeId : modeOverride);
@@ -210,7 +216,6 @@ void Pipeline::runAudioPipeline(const QString &wavPath, const AppConfig &config,
     m_job->postProcessBackend = config.postProcessBackend;
     m_job->durationMs = durationMs;
     m_job->doPaste = doPaste;
-    m_job->textOnly = false;
     if (m_holdEventLoop)
         m_locker = std::make_unique<QEventLoopLocker>();
 
@@ -233,6 +238,7 @@ void Pipeline::runTextPipeline(const QString &rawText, const AppConfig &config, 
         return;
     }
 
+    ++m_jobGeneration;
     m_job = std::make_unique<Job>();
     m_job->config = config;
     m_job->mode = Store::findMode(config, modeOverride.isEmpty() ? config.activeModeId : modeOverride);
@@ -243,7 +249,6 @@ void Pipeline::runTextPipeline(const QString &rawText, const AppConfig &config, 
     if (m_job->postProcessBackend == QLatin1String("none") && backendOverride.isEmpty())
         m_job->postProcessBackend = QStringLiteral("agy");
     m_job->doPaste = doPaste;
-    m_job->textOnly = true;
     if (m_holdEventLoop)
         m_locker = std::make_unique<QEventLoopLocker>();
 
@@ -321,6 +326,13 @@ void Pipeline::startStage1() {
                        QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libmp3lame"),
                        QStringLiteral("-b:a"), QStringLiteral("32k"), QStringLiteral("-ac"), QStringLiteral("1"),
                        QStringLiteral("-ar"), QStringLiteral("16000"), mp3Path});
+            attachProcessTimeout(ff, kFfmpegTimeoutMs, [this, mp3Path, apiKey, twoStage]() {
+                QFile::remove(mp3Path);
+                if (m_job) {
+                    m_job->compressedAudioPath.clear();
+                    runStage1OpenAi(m_job->wavPath, apiKey, twoStage);
+                }
+            });
             return;
         }
         runStage1OpenAi(m_job->wavPath, apiKey, twoStage);
@@ -376,6 +388,13 @@ void Pipeline::startStage1() {
                        QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libopus"),
                        QStringLiteral("-b:a"), QStringLiteral("24k"), QStringLiteral("-application"),
                        QStringLiteral("voip"), oggPath});
+            attachProcessTimeout(ff, kFfmpegTimeoutMs, [this, oggPath, twoStage]() {
+                QFile::remove(oggPath);
+                if (m_job) {
+                    m_job->compressedAudioPath.clear();
+                    runStage1Agy(m_job->wavPath, twoStage);
+                }
+            });
             return;
         }
         runStage1Agy(m_job->wavPath, twoStage);
@@ -457,6 +476,9 @@ void Pipeline::startStage1() {
 
     proc->start(program, args);
     proc->closeWriteChannel();
+    attachProcessTimeout(proc, kSubprocessTimeoutMs, [this, program]() {
+        failJob(QStringLiteral("%1 timed out.").arg(program));
+    });
 }
 
 void Pipeline::runStage1Agy(const QString &audioPath, bool twoStage) {
@@ -726,6 +748,9 @@ void Pipeline::startStage2() {
 
     proc->start(program, args);
     proc->closeWriteChannel();
+    attachProcessTimeout(proc, kSubprocessTimeoutMs, [this, program]() {
+        failJob(QStringLiteral("%1 timed out.").arg(program));
+    });
 }
 
 void Pipeline::runAgyViaWorkerOrDirect(
@@ -750,7 +775,6 @@ void Pipeline::runAgyViaWorkerOrDirect(
     m_activeSocket = sock;
 
     auto finishedFlag = std::make_shared<bool>(false);
-    auto connectedFlag = std::make_shared<bool>(false);
     auto buffer = std::make_shared<QByteArray>();
 
     auto *timer = new QTimer(sock);
@@ -773,10 +797,9 @@ void Pipeline::runAgyViaWorkerOrDirect(
         runDirectAgy(prompt, audioPath, onDone);
     });
 
-    connect(sock, &QLocalSocket::connected, this, [this, sock, connectedFlag, timer, prompt]() {
+    connect(sock, &QLocalSocket::connected, this, [this, sock, timer, prompt]() {
         if (!m_job)
             return;
-        *connectedFlag = true;
         timer->start();
         QJsonObject req;
         req.insert(QStringLiteral("model"), m_job->config.agyModel.trimmed());
@@ -841,7 +864,15 @@ void Pipeline::runAgyViaWorkerOrDirect(
     });
 
     connect(sock, &QLocalSocket::errorOccurred, this,
-            [this, sock, finishedFlag, cleanupSocket, prompt, audioPath, onDone](QLocalSocket::LocalSocketError) {
+            [this, sock, buffer, finishedFlag, cleanupSocket, handleReplyBytes, prompt, audioPath,
+             onDone](QLocalSocket::LocalSocketError err) {
+                buffer->append(sock->readAll());
+                if (!buffer->trimmed().isEmpty()) {
+                    handleReplyBytes();
+                    return;
+                }
+                if (err == QLocalSocket::PeerClosedError)
+                    return;
                 if (*finishedFlag || !m_job)
                     return;
                 *finishedFlag = true;
@@ -933,7 +964,10 @@ void Pipeline::finishWithText(const QString &text) {
         return;
     }
 
-    deliverText(textToDeliver, true, [this, result]() {
+    const quint64 gen = m_jobGeneration;
+    deliverText(textToDeliver, true, [this, gen, result]() {
+        if (gen != m_jobGeneration || !m_job)
+            return;
         releaseJob();
         emit finished(result);
     });
@@ -983,6 +1017,42 @@ void Pipeline::cleanupActiveProcess() {
     proc->deleteLater();
 }
 
+void Pipeline::cleanupDelivery() {
+    if (m_deliveryTimer) {
+        m_deliveryTimer->stop();
+        m_deliveryTimer->deleteLater();
+        m_deliveryTimer.clear();
+    }
+    if (m_deliveryProcess) {
+        QProcess *proc = m_deliveryProcess;
+        m_deliveryProcess.clear();
+        disconnect(proc, nullptr, this, nullptr);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(300);
+        }
+        proc->deleteLater();
+    }
+}
+
+void Pipeline::attachProcessTimeout(QProcess *proc, int timeoutMs, std::function<void()> onTimeout) {
+    auto *timer = new QTimer(proc);
+    timer->setSingleShot(true);
+    timer->setInterval(timeoutMs);
+    connect(timer, &QTimer::timeout, this, [this, proc, onTimeout]() {
+        if (proc != m_activeProcess || proc->state() == QProcess::NotRunning)
+            return;
+        m_activeProcess = nullptr;
+        disconnect(proc, nullptr, this, nullptr);
+        proc->kill();
+        proc->waitForFinished(300);
+        proc->deleteLater();
+        if (onTimeout)
+            onTimeout();
+    });
+    timer->start();
+}
+
 void Pipeline::releaseJob() {
     if (m_job && !m_job->compressedAudioPath.isEmpty())
         QFile::remove(m_job->compressedAudioPath);
@@ -991,15 +1061,19 @@ void Pipeline::releaseJob() {
 }
 
 void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<void()> onDone) {
+    cleanupDelivery();
+
+    const quint64 gen = m_jobGeneration;
     auto *copyProc = new QProcess(this);
+    m_deliveryProcess = copyProc;
     // wl-copy forks a background process that inherits stdout/stderr; redirect
     // them to null so finished() fires as soon as wl-copy forks.
     copyProc->setStandardOutputFile(QProcess::nullDevice());
     copyProc->setStandardErrorFile(QProcess::nullDevice());
 
     auto doneOnce = std::make_shared<bool>(false);
-    auto complete = [doneOnce, onDone]() {
-        if (*doneOnce)
+    auto complete = [this, gen, doneOnce, onDone]() {
+        if (*doneOnce || gen != m_jobGeneration)
             return;
         *doneOnce = true;
         if (onDone)
@@ -1008,41 +1082,105 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
 
     const bool hasHyprland = m_tools.forceHyprlandPaste || qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE");
 
-    auto triggerPaste = [this, autoPaste, hasHyprland, complete]() {
-        if (!autoPaste || !hasHyprland) {
+    auto triggerPaste = [this, gen, autoPaste, hasHyprland, complete]() {
+        if (!autoPaste || !hasHyprland || gen != m_jobGeneration) {
             complete();
             return;
         }
-        QTimer::singleShot(80, this, [this, complete]() {
+        auto *delayTimer = new QTimer(this);
+        delayTimer->setSingleShot(true);
+        delayTimer->setInterval(80);
+        m_deliveryTimer = delayTimer;
+        connect(delayTimer, &QTimer::timeout, this, [this, gen, delayTimer, complete]() {
+            if (m_deliveryTimer == delayTimer)
+                m_deliveryTimer.clear();
+            delayTimer->deleteLater();
+            if (gen != m_jobGeneration)
+                return;
             auto *pasteProc = new QProcess(this);
+            m_deliveryProcess = pasteProc;
             pasteProc->setStandardOutputFile(QProcess::nullDevice());
             pasteProc->setStandardErrorFile(QProcess::nullDevice());
-            connect(pasteProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-                    [pasteProc, complete](int, QProcess::ExitStatus) {
-                        pasteProc->deleteLater();
-                        complete();
-                    });
-            connect(pasteProc, &QProcess::errorOccurred, this, [pasteProc, complete](QProcess::ProcessError) {
+            auto *pasteTimeout = new QTimer(pasteProc);
+            pasteTimeout->setSingleShot(true);
+            pasteTimeout->setInterval(kDeliveryTimeoutMs);
+            connect(pasteTimeout, &QTimer::timeout, this, [this, pasteProc, complete]() {
+                if (m_deliveryProcess == pasteProc)
+                    m_deliveryProcess.clear();
+                disconnect(pasteProc, nullptr, this, nullptr);
+                if (pasteProc->state() != QProcess::NotRunning) {
+                    pasteProc->kill();
+                    pasteProc->waitForFinished(200);
+                }
                 pasteProc->deleteLater();
                 complete();
             });
+            pasteTimeout->start();
+            connect(pasteProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                    [this, pasteProc, pasteTimeout, complete](int, QProcess::ExitStatus) {
+                        pasteTimeout->stop();
+                        if (m_deliveryProcess == pasteProc)
+                            m_deliveryProcess.clear();
+                        pasteProc->deleteLater();
+                        complete();
+                    });
+            connect(pasteProc, &QProcess::errorOccurred, this,
+                    [this, pasteProc, pasteTimeout, complete](QProcess::ProcessError err) {
+                        if (err != QProcess::FailedToStart)
+                            return;
+                        pasteTimeout->stop();
+                        if (m_deliveryProcess == pasteProc)
+                            m_deliveryProcess.clear();
+                        pasteProc->deleteLater();
+                        complete();
+                    });
             pasteProc->start(m_tools.hyprctl, {QStringLiteral("dispatch"), QStringLiteral("o.universal_paste")});
         });
+        delayTimer->start();
     };
+
+    auto *copyTimeout = new QTimer(copyProc);
+    copyTimeout->setSingleShot(true);
+    copyTimeout->setInterval(kDeliveryTimeoutMs);
+    connect(copyTimeout, &QTimer::timeout, this, [this, copyProc, complete]() {
+        if (m_deliveryProcess == copyProc)
+            m_deliveryProcess.clear();
+        disconnect(copyProc, nullptr, this, nullptr);
+        if (copyProc->state() != QProcess::NotRunning) {
+            copyProc->kill();
+            copyProc->waitForFinished(200);
+        }
+        copyProc->deleteLater();
+        complete();
+    });
+    copyTimeout->start();
 
     connect(copyProc, &QProcess::started, this, [copyProc, text]() {
         copyProc->write(text.toUtf8());
         copyProc->closeWriteChannel();
     });
     connect(copyProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [copyProc, triggerPaste](int, QProcess::ExitStatus) {
+            [this, copyProc, copyTimeout, triggerPaste, complete](int exitCode, QProcess::ExitStatus exitStatus) {
+                copyTimeout->stop();
+                if (m_deliveryProcess == copyProc)
+                    m_deliveryProcess.clear();
                 copyProc->deleteLater();
+                if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+                    complete();
+                    return;
+                }
                 triggerPaste();
             });
-    connect(copyProc, &QProcess::errorOccurred, this, [copyProc, complete](QProcess::ProcessError) {
-        copyProc->deleteLater();
-        complete();
-    });
+    connect(copyProc, &QProcess::errorOccurred, this,
+            [this, copyProc, copyTimeout, complete](QProcess::ProcessError err) {
+                if (err != QProcess::FailedToStart)
+                    return;
+                copyTimeout->stop();
+                if (m_deliveryProcess == copyProc)
+                    m_deliveryProcess.clear();
+                copyProc->deleteLater();
+                complete();
+            });
 
     copyProc->start(m_tools.wlCopy, {});
 }
@@ -1074,8 +1212,12 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
 
 void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
                             const QString &state, const QString &modeName,
-                            const QString &message, qint64 tokens, int timeoutMs) {
+                            const QString &message, int timeoutMs) {
     if (!config.borderGlow && state != QLatin1String("hide"))
+        return;
+    if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
+        && qEnvironmentVariableIsEmpty("DISPLAY")
+        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         return;
 
     QJsonObject req;
@@ -1085,14 +1227,15 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     if (!message.isEmpty())
         req.insert(QStringLiteral("message"), message);
     req.insert(QStringLiteral("intensity"), qBound(0.10, config.glowIntensity, 1.00));
-    if (tokens > 0)
-        req.insert(QStringLiteral("tokens"), tokens);
     if (timeoutMs > 0)
         req.insert(QStringLiteral("timeoutMs"), timeoutMs);
+
+    const QString desiredPath = store.glowSocketPath() + QStringLiteral(".desired");
 
     QLocalSocket sock;
     sock.connectToServer(store.glowSocketPath());
     if (sock.waitForConnected(40)) {
+        QFile::remove(desiredPath);
         sock.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + "\n");
         sock.flush();
         sock.waitForBytesWritten(40);
@@ -1100,7 +1243,22 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
         return;
     }
 
-    if (state != QLatin1String("hide") && !voxBin.isEmpty()) {
+    if (state == QLatin1String("hide")) {
+        QDir().mkpath(QFileInfo(desiredPath).absolutePath());
+        QSaveFile desired(desiredPath);
+        desired.setDirectWriteFallback(false);
+        if (desired.open(QIODevice::WriteOnly)) {
+            QJsonObject d;
+            d.insert(QStringLiteral("phase"), QStringLiteral("hide"));
+            d.insert(QStringLiteral("tsMs"), QDateTime::currentMSecsSinceEpoch());
+            desired.write(QJsonDocument(d).toJson(QJsonDocument::Compact));
+            desired.commit();
+        }
+        return;
+    }
+
+    if (!voxBin.isEmpty()) {
+        QFile::remove(desiredPath);
         QStringList args{QStringLiteral("glow"),
                          QStringLiteral("--phase"), state,
                          QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2)};
@@ -1108,8 +1266,6 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
             args << QStringLiteral("--mode") << modeName;
         if (!message.isEmpty())
             args << QStringLiteral("--message") << message;
-        if (tokens > 0)
-            args << QStringLiteral("--tokens") << QString::number(tokens);
         if (timeoutMs > 0)
             args << QStringLiteral("--timeout") << QString::number(timeoutMs);
         QProcess::startDetached(voxBin, args);
@@ -1171,6 +1327,18 @@ bool Pipeline::isProcessAlive(qint64 pid) {
     return errno == EPERM;
 }
 
+bool Pipeline::isRecordingProcessAlive(const RecordingState &state) {
+    if (!state.valid() || !isProcessAlive(state.pid))
+        return false;
+    QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(state.pid));
+    if (cmdline.open(QIODevice::ReadOnly)) {
+        const QByteArray raw = cmdline.readAll();
+        if (!raw.isEmpty() && !raw.contains(state.wavPath.toUtf8()))
+            return false;
+    }
+    return true;
+}
+
 bool Pipeline::startDetachedRecording(const QString &statePath, const QString &wavPath, const QString &pwRecordBin,
                                       QString *error) {
     QDir().mkpath(QFileInfo(wavPath).absolutePath());
@@ -1192,7 +1360,24 @@ bool Pipeline::startDetachedRecording(const QString &statePath, const QString &w
     state.pid = pid;
     state.wavPath = wavPath;
     state.startedAtMs = QDateTime::currentMSecsSinceEpoch();
-    return writeRecordingState(statePath, state, error);
+    if (!writeRecordingState(statePath, state, error)) {
+        ::kill(static_cast<pid_t>(pid), SIGTERM);
+        QThread::msleep(50);
+        if (isProcessAlive(pid))
+            ::kill(static_cast<pid_t>(pid), SIGKILL);
+        QFile::remove(wavPath);
+        return false;
+    }
+    return true;
+}
+
+bool Pipeline::stopDetachedRecorder(const RecordingState &state, QString *error) {
+    if (!isRecordingProcessAlive(state)) {
+        if (error)
+            *error = QStringLiteral("Recorder process is not running.");
+        return false;
+    }
+    return stopDetachedRecorder(state.pid, error);
 }
 
 bool Pipeline::stopDetachedRecorder(qint64 pid, QString *error) {
@@ -1403,7 +1588,7 @@ TokenUsage Pipeline::parseCodexUsage(const QByteArray &stdOut, const QByteArray 
                 uObj.value(QStringLiteral("completion_tokens")).toInteger());
             const qint64 totalTok = uObj.value(QStringLiteral("total_tokens")).toInteger();
             usage.inputTokens += inTok;
-            usage.textInputTokens += inTok > cachedTok ? (inTok - cachedTok) : inTok;
+            usage.textInputTokens += qMax<qint64>(0, inTok - cachedTok);
             usage.outputTokens += outTok;
             usage.totalTokens += totalTok > 0 ? totalTok : (inTok + outTok);
         }
@@ -1423,13 +1608,6 @@ TokenUsage Pipeline::parseCodexUsage(const QByteArray &stdOut, const QByteArray 
     if (usage.totalTokens <= 0)
         usage.totalTokens = usage.inputTokens + usage.outputTokens;
     return usage;
-}
-
-qint64 Pipeline::sumUsageTokens(const QList<TokenUsage> &usages) {
-    qint64 total = 0;
-    for (const TokenUsage &u : usages)
-        total += (u.totalTokens > 0 ? u.totalTokens : (u.inputTokens + u.outputTokens));
-    return total;
 }
 
 QString Pipeline::compactPreview(const QString &text, int maxChars) {

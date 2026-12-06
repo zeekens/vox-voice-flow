@@ -94,7 +94,7 @@ public:
     QVariantList replacements() const;
 
     int selectedHistoryIndex() const { return m_selectedHistoryIndex; }
-    QString shortcutHint() const { return QStringLiteral("Right Option / Alt+Space"); }
+    QString shortcutHint() const { return QStringLiteral("Right Cmd / Right Option / Alt+Space"); }
     int historyCount() const { return static_cast<int>(m_history.size()); }
     int modeCount() const { return static_cast<int>(m_config.modes.size()); }
 
@@ -178,5 +178,6 @@ private:
     QTimer m_watchDebounce;
     QFileSystemWatcher m_watcher;
     QLocalServer m_ipcServer;
+    QByteArray m_lastConfigBytes;
     qint64 m_lastOwnWriteMs = 0;
 };

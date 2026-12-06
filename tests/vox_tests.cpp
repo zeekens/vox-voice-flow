@@ -4,10 +4,13 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickView>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSignalSpy>
@@ -20,8 +23,10 @@
 
 #include "agyworker.h"
 #include "backend.h"
+#include "glow.h"
 #include "pipeline.h"
 #include "store.h"
+#include "stormitem.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -1011,6 +1016,177 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void glowOverlayLoadsCleanly() {
+        QTemporaryDir dir;
+        Translator translator(dir.path());
+        QCoreApplication::installTranslator(&translator);
+        GlowController controller(QStringLiteral("listening"), QStringLiteral("Clean Dictation"), {}, 0.75);
+        auto *storm = new StormItem();
+
+        QQuickView view;
+        QStringList warnings;
+        connect(view.engine(), &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        view.rootContext()->setContextProperty(QStringLiteral("glow"), &controller);
+        view.rootContext()->setContextProperty(QStringLiteral("storm"), storm);
+        view.setSource(QUrl(QStringLiteral("qrc:/GlowOverlay.qml")));
+        QCOMPARE(view.status(), QQuickView::Ready);
+        QVERIFY(view.rootObject() != nullptr);
+        storm->setParentItem(view.rootObject());
+        view.resize(640, 360);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QSignalSpy fadeSpy(&controller, &GlowController::fadeOutFinished);
+        controller.setPhase(QStringLiteral("hidden"));
+        QTRY_COMPARE_WITH_TIMEOUT(fadeSpy.count(), 1, 1500);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void cliTranscribeEmptyFileExitsPromptly() {
+        QTemporaryDir dir;
+        const QString emptyWav = dir.filePath(QStringLiteral("empty.wav"));
+        QVERIFY(write(emptyWav, QByteArray()));
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("VOX_CONFIG_DIR"), dir.filePath(QStringLiteral("cfg")));
+        env.insert(QStringLiteral("VOX_DATA_DIR"), dir.filePath(QStringLiteral("data")));
+        env.insert(QStringLiteral("VOX_RUNTIME_DIR"), dir.filePath(QStringLiteral("run")));
+        proc.setProcessEnvironment(env);
+
+        const QString voxBin = QCoreApplication::applicationDirPath() + QStringLiteral("/vox");
+        QVERIFY(QFileInfo::exists(voxBin));
+        proc.start(voxBin, {QStringLiteral("transcribe"), emptyWav, QStringLiteral("--no-paste"), QStringLiteral("--json")});
+        QVERIFY(proc.waitForStarted(2000));
+        QVERIFY2(proc.waitForFinished(3000), "vox transcribe hung on empty audio");
+        QVERIFY(proc.exitCode() != 0);
+
+        const QJsonDocument doc = QJsonDocument::fromJson(proc.readAllStandardOutput());
+        QVERIFY(doc.isObject());
+        QCOMPARE(doc.object().value(QStringLiteral("ok")).toBool(), false);
+    }
+
+    void deliverTextSkipsPasteOnWlCopyFailure() {
+        QTemporaryDir dir;
+        const QString marker = dir.filePath(QStringLiteral("pasted"));
+
+        ToolPaths tools;
+        tools.wlCopy = dir.filePath(QStringLiteral("wl-copy"));
+        tools.hyprctl = dir.filePath(QStringLiteral("hyprctl"));
+        tools.forceHyprlandPaste = true;
+        QVERIFY(writeExecutable(tools.wlCopy, "#!/bin/bash\nexit 1\n"));
+        QVERIFY(writeExecutable(tools.hyprctl,
+                                QByteArray("#!/bin/bash\ntouch '") + marker.toUtf8() + "'\n"));
+
+        Pipeline pipeline(tools);
+        bool done = false;
+        pipeline.deliverText(QStringLiteral("hello"), true, [&done]() { done = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(done, 3000);
+        QTest::qWait(150);
+        QVERIFY(!QFile::exists(marker));
+    }
+
+    void cancelDuringDeliveryPreventsPaste() {
+        QTemporaryDir dir;
+        const QString copied = dir.filePath(QStringLiteral("copied"));
+        const QString pasted = dir.filePath(QStringLiteral("pasted"));
+
+        ToolPaths tools;
+        tools.wlCopy = dir.filePath(QStringLiteral("wl-copy"));
+        tools.hyprctl = dir.filePath(QStringLiteral("hyprctl"));
+        tools.forceHyprlandPaste = true;
+        QVERIFY(writeExecutable(tools.wlCopy,
+                                QByteArray("#!/bin/bash\ncat >/dev/null\ntouch '") + copied.toUtf8() + "'\n"));
+        QVERIFY(writeExecutable(tools.hyprctl,
+                                QByteArray("#!/bin/bash\ntouch '") + pasted.toUtf8() + "'\n"));
+
+        Pipeline pipeline(tools);
+        bool done = false;
+        pipeline.deliverText(QStringLiteral("hello"), true, [&done]() { done = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(copied), 3000);
+        pipeline.cancel();
+        QTest::qWait(150);
+        QVERIFY(!done);
+        QVERIFY(!QFile::exists(pasted));
+    }
+
+    void workerPeerClosedErrorStillDeliversReply() {
+        QTemporaryDir dir;
+        const QString wav = dir.filePath(QStringLiteral("clip.wav"));
+        QVERIFY(write(wav, fakeWavBytes()));
+        const QString sockPath = dir.filePath(QStringLiteral("vox-agy.sock"));
+        const QString directMarker = dir.filePath(QStringLiteral("direct-called"));
+
+        QLocalServer server;
+        QVERIFY(server.listen(sockPath));
+        connect(&server, &QLocalServer::newConnection, &server, [&server]() {
+            while (QLocalSocket *client = server.nextPendingConnection()) {
+                connect(client, &QLocalSocket::readyRead, client, [client]() {
+                    if (!client->readAll().contains('\n'))
+                        return;
+                    client->write("{\"ok\":true,\"text\":\"from warm worker\"}\n");
+                    client->flush();
+                    client->disconnectFromServer();
+                });
+                connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+            }
+        });
+
+        ToolPaths tools;
+        tools.workerSocketPath = sockPath;
+        tools.ffmpeg.clear();
+        tools.agy = dir.filePath(QStringLiteral("agy"));
+        QVERIFY(writeExecutable(tools.agy,
+                                QByteArray("#!/bin/bash\ntouch '") + directMarker.toUtf8() + "'\nexit 1\n"));
+
+        Pipeline pipeline(tools);
+        QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
+
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = QStringLiteral("agy");
+        cfg.postProcessBackend = QStringLiteral("none");
+        pipeline.runAudioPipeline(wav, cfg, QStringLiteral("clean"), QStringLiteral("en"), false, 500);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 3000);
+
+        const PipelineResult res = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY2(res.ok, qPrintable(res.error));
+        QCOMPARE(res.finalText, QStringLiteral("from warm worker"));
+        QVERIFY(!QFile::exists(directMarker));
+    }
+
+    void parseCodexUsageFullCacheHit() {
+        const TokenUsage usage = Pipeline::parseCodexUsage(
+            "{\"usage\":{\"input_tokens\":1000,\"cached_input_tokens\":1000,\"output_tokens\":25}}\n",
+            {}, QStringLiteral("o3"));
+        QCOMPARE(usage.inputTokens, 1000);
+        QCOMPARE(usage.textInputTokens, 0);
+        QCOMPARE(usage.outputTokens, 25);
+        QCOMPARE(usage.totalTokens, 1025);
+    }
+
+    void isRecordingProcessAliveChecksCmdline() {
+        QProcess proc;
+        proc.start(QStringLiteral("sleep"), {QStringLiteral("5"), QStringLiteral("/tmp/actual-vox-test.wav")});
+        QVERIFY(proc.waitForStarted(2000));
+
+        RecordingState mismatch;
+        mismatch.pid = proc.processId();
+        mismatch.wavPath = QStringLiteral("/tmp/other-vox-test.wav");
+        QVERIFY(Pipeline::isProcessAlive(mismatch.pid));
+        QVERIFY(!Pipeline::isRecordingProcessAlive(mismatch));
+
+        RecordingState match = mismatch;
+        match.wavPath = QStringLiteral("/tmp/actual-vox-test.wav");
+        QVERIFY(Pipeline::isRecordingProcessAlive(match));
+
+        proc.terminate();
+        proc.waitForFinished(2000);
     }
 };
 

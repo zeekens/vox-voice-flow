@@ -739,6 +739,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     text: backend.errorMessage
+                                    textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     color: theme.colors.red || theme.foreground
                                 }
@@ -878,6 +879,7 @@ ApplicationWindow {
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: modelData.finalText || modelData.rawText || ""
+                                                textFormat: Text.PlainText
                                                 elide: Text.ElideRight
                                                 font.bold: backend.selectedHistoryIndex === index
                                             }
@@ -1001,6 +1003,7 @@ ApplicationWindow {
 
                                         TextArea {
                                             readOnly: true
+                                            textFormat: TextEdit.PlainText
                                             wrapMode: TextEdit.Wrap
                                             text: win.selectedHistoryItem
                                                   ? (win.showRawText && win.selectedHistoryItem.rawText !== ""
@@ -1889,7 +1892,8 @@ ApplicationWindow {
                                             to: 1.0
                                             stepSize: 0.05
                                             value: backend.glowIntensity
-                                            onMoved: backend.setGlowIntensity(value)
+                                            onMoved: if (!pressed) backend.setGlowIntensity(value)
+                                            onPressedChanged: if (!pressed) backend.setGlowIntensity(value)
                                         }
 
                                         Label {

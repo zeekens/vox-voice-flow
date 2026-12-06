@@ -111,7 +111,7 @@ public:
     static QString slugifyModeId(const QString &name);
 
 private:
-    static bool writeJsonAtomic(const QString &path, const QByteArray &data, QString *error);
+    static bool writeJsonAtomic(const QString &path, const QByteArray &data, QString *error, bool ownerOnly = false);
 
     QString m_configDir;
     QString m_dataDir;

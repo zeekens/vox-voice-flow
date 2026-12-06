@@ -168,18 +168,18 @@ void main() {
     float cloudDetail = fbm3(px * 0.026 - vec2(t * 0.11, t * 0.03));
     float dCloudOrganic = dCloud + cloudNoise * 22.0 + cloudDetail * 8.0;
 
-    float cloudAlpha = smoothstep(32.0, -22.0, dCloudOrganic) * 0.94;
-    float edgeMist = smoothstep(42.0, -14.0, dBase + cloudNoise * 16.0) * (0.14 + 0.16 * boltPower) * outerFeather;
+    float cloudAlpha = (1.0 - smoothstep(-22.0, 32.0, dCloudOrganic)) * 0.94;
+    float edgeMist = (1.0 - smoothstep(-14.0, 42.0, dBase + cloudNoise * 16.0)) * (0.14 + 0.16 * boltPower) * outerFeather;
     float mistAlpha = max(cloudAlpha, edgeMist);
 
-    float topFactor = exp(-pow(cp.x / (290.0 * cw), 2.0)) * smoothstep(200.0, -10.0, px.y);
+    float topFactor = exp(-pow(cp.x / (290.0 * cw), 2.0)) * (1.0 - smoothstep(-10.0, 200.0, px.y));
     float billowShade = clamp(0.5 + 0.5 * cloudNoise, 0.0, 1.0);
     float puffSculpt = smoothstep(0.25, 0.85, clamp(0.5 + 0.5 * (cloudNoise * 0.7 + cloudDetail * 0.4), 0.0, 1.0));
 
     // Internal backlit sheet-lightning pulses churning inside thundercloud puffs.
     float flashA = pow(clamp(0.5 + 0.5 * fbm3(vec2(t * 0.45 + 1.3, px.x * 0.0055)), 0.0, 1.0), 3.6);
     float flashB = pow(clamp(0.5 + 0.5 * fbm3(vec2(-t * 0.36 + 4.7, px.x * 0.005)), 0.0, 1.0), 4.0);
-    float inCloud = smoothstep(28.0, -16.0, dCloudOrganic);
+    float inCloud = 1.0 - smoothstep(-16.0, 28.0, dCloudOrganic);
     float cloudFlash = (flashA * 0.65 + flashB * 0.50) * inCloud * cloudPower;
 
     // Luminous lower rim hugging the puffy underside of the cloud.
@@ -323,7 +323,8 @@ public:
     }
 
     void render() override {
-        if (!m_initialized) {
+        if (!m_initAttempted) {
+            m_initAttempted = true;
             initializeOpenGLFunctions();
             m_initialized = initGl();
         }
@@ -407,6 +408,7 @@ private:
     }
 
     bool m_initialized = false;
+    bool m_initAttempted = false;
     QOpenGLShaderProgram m_program;
     QOpenGLVertexArrayObject m_vao;
     QOpenGLBuffer m_vbo{QOpenGLBuffer::VertexBuffer};

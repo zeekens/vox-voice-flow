@@ -2,7 +2,9 @@
 
 #include "stormitem.h"
 #include "store.h"
+#include "translator.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,7 +13,9 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QQmlContext>
+#include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickView>
 #include <QQuickWindow>
@@ -27,14 +31,12 @@
 #endif
 
 GlowController::GlowController(const QString &initialPhase, const QString &modeName, const QString &message,
-                               double glowIntensity, qint64 tokens, bool previewBackdrop, QObject *parent)
+                               double glowIntensity, QObject *parent)
     : QObject(parent),
       m_phase(initialPhase),
       m_modeName(modeName),
       m_message(message),
-      m_glowIntensity(qBound(0.10, glowIntensity, 1.00)),
-      m_tokens(qMax<qint64>(0, tokens)),
-      m_previewBackdrop(previewBackdrop) {}
+      m_glowIntensity(qBound(0.10, glowIntensity, 1.00)) {}
 
 void GlowController::setPhase(const QString &phase) {
     if (m_phase == phase)
@@ -65,48 +67,53 @@ void GlowController::setGlowIntensity(double intensity) {
     emit glowIntensityChanged();
 }
 
-void GlowController::setTokens(qint64 tokens) {
-    const qint64 clean = qMax<qint64>(0, tokens);
-    if (m_tokens == clean)
-        return;
-    m_tokens = clean;
-    emit tokensChanged();
-}
-
 void GlowController::notifyFadeOutFinished() {
     if (m_phase == QLatin1String("hidden"))
         emit fadeOutFinished();
 }
 
 int runGlowOverlay(int argc, char *argv[]) {
+    if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
+        && qEnvironmentVariableIsEmpty("DISPLAY")
+        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        return 0;
+
+    const qint64 bootStartMs = QDateTime::currentMSecsSinceEpoch();
+
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("vox-glow"));
+    app.setQuitOnLastWindowClosed(false);
+
+    Translator translator;
+    app.installTranslator(&translator);
 
     Store store;
     const AppConfig config = store.loadConfig();
 
     QString initialPhase = QStringLiteral("listening");
     QString modeName = QStringLiteral("Clean Dictation");
+    bool hasModeArg = false;
     QString message;
     double glowIntensity = config.glowIntensity;
-    qint64 tokens = 0;
     int timeoutMs = 0;
+    int idleTimeoutMs = 600000;
 
     const QStringList args = app.arguments();
     for (int i = 2; i < args.size(); ++i) {
         if (args[i] == QLatin1String("--phase") && i + 1 < args.size())
             initialPhase = args[++i];
-        else if (args[i] == QLatin1String("--mode") && i + 1 < args.size())
+        else if (args[i] == QLatin1String("--mode") && i + 1 < args.size()) {
             modeName = args[++i];
-        else if (args[i] == QLatin1String("--message") && i + 1 < args.size())
+            hasModeArg = true;
+        } else if (args[i] == QLatin1String("--message") && i + 1 < args.size())
             message = args[++i];
         else if (args[i] == QLatin1String("--intensity") && i + 1 < args.size())
             glowIntensity = qBound(0.10, args[++i].toDouble(), 1.00);
-        else if (args[i] == QLatin1String("--tokens") && i + 1 < args.size())
-            tokens = qMax<qint64>(0, args[++i].toLongLong());
         else if (args[i] == QLatin1String("--timeout") && i + 1 < args.size())
             timeoutMs = qMax(0, args[++i].toInt());
+        else if (args[i] == QLatin1String("--idle-timeout") && i + 1 < args.size())
+            idleTimeoutMs = qMax(1000, args[++i].toInt());
     }
 
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
@@ -116,17 +123,22 @@ int runGlowOverlay(int argc, char *argv[]) {
     QLocalServer server;
 
     if (!screenshotMode) {
+        QDir().mkpath(QFileInfo(sockPath).absolutePath());
+        QLockFile sockLock(sockPath + QStringLiteral(".lock"));
+        sockLock.setStaleLockTime(5000);
+        if (!sockLock.tryLock(500))
+            return 1;
+
         QLocalSocket probe;
         probe.connectToServer(sockPath);
         if (probe.waitForConnected(80)) {
             QJsonObject req;
             req.insert(QStringLiteral("phase"), initialPhase);
-            req.insert(QStringLiteral("mode"), modeName);
+            if (hasModeArg)
+                req.insert(QStringLiteral("mode"), modeName);
             req.insert(QStringLiteral("intensity"), glowIntensity);
             if (!message.isEmpty())
                 req.insert(QStringLiteral("message"), message);
-            if (tokens > 0)
-                req.insert(QStringLiteral("tokens"), tokens);
             if (timeoutMs > 0)
                 req.insert(QStringLiteral("timeoutMs"), timeoutMs);
             probe.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + "\n");
@@ -135,12 +147,29 @@ int runGlowOverlay(int argc, char *argv[]) {
             probe.disconnectFromServer();
             return 0;
         }
-        QDir().mkpath(QFileInfo(sockPath).absolutePath());
         QLocalServer::removeServer(sockPath);
-        server.listen(sockPath);
+        server.setSocketOptions(QLocalServer::UserAccessOption);
+        if (!server.listen(sockPath))
+            return 1;
+
+        const QString desiredPath = sockPath + QStringLiteral(".desired");
+        QFile desiredFile(desiredPath);
+        if (desiredFile.open(QIODevice::ReadOnly)) {
+            const QJsonDocument dDoc = QJsonDocument::fromJson(desiredFile.readAll());
+            desiredFile.close();
+            if (dDoc.isObject()) {
+                const QJsonObject dObj = dDoc.object();
+                const qint64 tsMs = dObj.value(QStringLiteral("tsMs")).toInteger();
+                if (dObj.value(QStringLiteral("phase")).toString() == QLatin1String("hide")
+                    && tsMs >= bootStartMs - 500) {
+                    initialPhase = QStringLiteral("hidden");
+                }
+            }
+            QFile::remove(desiredPath);
+        }
     }
 
-    GlowController controller(initialPhase, modeName, message, glowIntensity, tokens, screenshotMode);
+    GlowController controller(initialPhase, modeName, message, glowIntensity);
 
     QSurfaceFormat fmt;
     fmt.setAlphaBufferSize(8);
@@ -152,6 +181,9 @@ int runGlowOverlay(int argc, char *argv[]) {
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setColor(Qt::transparent);
     view.setFlags(Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+    view.setPersistentSceneGraph(false);
+    view.setPersistentGraphics(false);
+    QObject::connect(&translator, &Translator::changed, view.engine(), &QQmlEngine::retranslate);
 
 #ifdef VOX_HAS_LAYERSHELL
     if (!screenshotMode) {
@@ -181,39 +213,81 @@ int runGlowOverlay(int argc, char *argv[]) {
         return 1;
     }
 
-    if (QQuickItem *rootObj = view.rootObject()) {
-        if (QQuickItem *host = rootObj->findChild<QQuickItem *>(QStringLiteral("stormHost"))) {
-            stormItem->setParentItem(host);
-            stormItem->setSize(host->size());
-            QObject::connect(host, &QQuickItem::widthChanged, stormItem,
-                             [host, stormItem]() { stormItem->setSize(host->size()); });
-            QObject::connect(host, &QQuickItem::heightChanged, stormItem,
-                             [host, stormItem]() { stormItem->setSize(host->size()); });
-        } else {
-            stormItem->setParentItem(rootObj);
-            stormItem->setSize(rootObj->size());
-        }
+    QQuickItem *rootObj = view.rootObject();
+    if (!rootObj) {
+        delete stormItem;
+        return 1;
+    }
+    if (QQuickItem *host = rootObj->findChild<QQuickItem *>(QStringLiteral("stormHost"))) {
+        stormItem->setParentItem(host);
+        stormItem->setSize(host->size());
+        QObject::connect(host, &QQuickItem::widthChanged, stormItem,
+                         [host, stormItem]() { stormItem->setSize(host->size()); });
+        QObject::connect(host, &QQuickItem::heightChanged, stormItem,
+                         [host, stormItem]() { stormItem->setSize(host->size()); });
+    } else {
+        stormItem->setParentItem(rootObj);
+        stormItem->setSize(rootObj->size());
+        QObject::connect(rootObj, &QQuickItem::widthChanged, stormItem,
+                         [rootObj, stormItem]() { stormItem->setSize(rootObj->size()); });
+        QObject::connect(rootObj, &QQuickItem::heightChanged, stormItem,
+                         [rootObj, stormItem]() { stormItem->setSize(rootObj->size()); });
     }
 
     if (screenshotMode)
         view.resize(1280, 720);
 
-    view.show();
+    if (screenshotMode || initialPhase != QLatin1String("hidden"))
+        view.show();
+
+    QTimer idleExitTimer;
+    idleExitTimer.setSingleShot(true);
+    idleExitTimer.setInterval(idleTimeoutMs);
+    QObject::connect(&idleExitTimer, &QTimer::timeout, &app, &QCoreApplication::quit);
 
     QTimer safetyTimer;
     safetyTimer.setSingleShot(true);
-    safetyTimer.setInterval(300000);
+    safetyTimer.setInterval(1800000);
     QObject::connect(&safetyTimer, &QTimer::timeout, &app, &QCoreApplication::quit);
+
+    QTimer hideFallbackTimer;
+    hideFallbackTimer.setSingleShot(true);
+    hideFallbackTimer.setInterval(350);
+
+    auto performHide = [&]() {
+        hideFallbackTimer.stop();
+        safetyTimer.stop();
+        if (view.isVisible()) {
+            view.hide();
+            view.releaseResources();
+        }
+        if (!screenshotMode)
+            idleExitTimer.start();
+    };
+
+    QObject::connect(&hideFallbackTimer, &QTimer::timeout, &app, [&]() {
+        if (controller.phase() == QLatin1String("hidden"))
+            performHide();
+    });
+
+    auto beginHide = [&]() {
+        if (!view.isVisible()) {
+            controller.setPhase(QStringLiteral("hidden"));
+            performHide();
+            return;
+        }
+        controller.setPhase(QStringLiteral("hidden"));
+        hideFallbackTimer.start();
+    };
 
     QTimer autoHideTimer;
     autoHideTimer.setSingleShot(true);
-    QObject::connect(&autoHideTimer, &QTimer::timeout, &app, [&controller]() {
-        controller.setPhase(QStringLiteral("hidden"));
+    QObject::connect(&autoHideTimer, &QTimer::timeout, &app, [&]() {
+        beginHide();
     });
 
     auto applyStateUpdate = [&](const QString &cmd, const QString &mode, const QString &msg,
-                                double inten, qint64 tok, int hideAfterMs) {
-        safetyTimer.start();
+                                double inten, int hideAfterMs) {
         if (inten > 0.0)
             controller.setGlowIntensity(inten);
         if (!mode.isEmpty())
@@ -221,14 +295,18 @@ int runGlowOverlay(int argc, char *argv[]) {
 
         if (cmd == QLatin1String("hide")) {
             autoHideTimer.stop();
-            controller.setPhase(QStringLiteral("hidden"));
+            beginHide();
             return;
         }
 
         if (cmd == QLatin1String("done") || cmd == QLatin1String("error")) {
+            idleExitTimer.stop();
+            hideFallbackTimer.stop();
+            safetyTimer.start();
             controller.setMessage(msg);
-            controller.setTokens(tok);
             controller.setPhase(cmd);
+            if (!view.isVisible())
+                view.show();
             if (!screenshotMode) {
                 const int dur = hideAfterMs > 0 ? hideAfterMs : (cmd == QLatin1String("error") ? 4500 : 2800);
                 autoHideTimer.start(dur);
@@ -237,33 +315,55 @@ int runGlowOverlay(int argc, char *argv[]) {
         }
 
         if (cmd == QLatin1String("listening") || cmd == QLatin1String("transcribing")) {
+            idleExitTimer.stop();
+            hideFallbackTimer.stop();
+            safetyTimer.start();
             autoHideTimer.stop();
             controller.setMessage({});
-            controller.setTokens(0);
             controller.setPhase(cmd);
+            if (!view.isVisible())
+                view.show();
         }
     };
 
     if (!screenshotMode) {
-        safetyTimer.start();
-        if (initialPhase == QLatin1String("done") || initialPhase == QLatin1String("error")) {
-            const int dur = timeoutMs > 0 ? timeoutMs : (initialPhase == QLatin1String("error") ? 4500 : 2800);
-            autoHideTimer.start(dur);
+        if (initialPhase == QLatin1String("hidden")) {
+            idleExitTimer.start();
+        } else {
+            safetyTimer.start();
+            if (initialPhase == QLatin1String("done") || initialPhase == QLatin1String("error")) {
+                const int dur = timeoutMs > 0 ? timeoutMs : (initialPhase == QLatin1String("error") ? 4500 : 2800);
+                autoHideTimer.start(dur);
+            }
         }
     }
 
-    QObject::connect(&controller, &GlowController::fadeOutFinished, &app, &QCoreApplication::quit);
+    QObject::connect(&controller, &GlowController::fadeOutFinished, &app, [&]() {
+        if (screenshotMode) {
+            app.quit();
+            return;
+        }
+        if (controller.phase() == QLatin1String("hidden"))
+            performHide();
+    });
 
     if (!screenshotMode && server.isListening()) {
+        struct GlowClientState {
+            QByteArray buf;
+            bool handled = false;
+        };
         QObject::connect(&server, &QLocalServer::newConnection, &app, [&]() {
             while (QLocalSocket *client = server.nextPendingConnection()) {
-                auto buf = std::make_shared<QByteArray>();
-                QObject::connect(client, &QLocalSocket::readyRead, &app, [&, client, buf]() {
-                    buf->append(client->readAll());
-                    const qsizetype nl = buf->indexOf('\n');
+                auto state = std::make_shared<GlowClientState>();
+                QObject::connect(client, &QLocalSocket::readyRead, client, [&, client, state]() {
+                    if (state->handled)
+                        return;
+                    state->buf.append(client->readAll());
+                    const qsizetype nl = state->buf.indexOf('\n');
                     if (nl < 0)
                         return;
-                    const QByteArray raw = buf->left(nl).trimmed();
+                    state->handled = true;
+                    const QByteArray raw = state->buf.left(nl).trimmed();
                     if (raw.startsWith('{')) {
                         const QJsonDocument doc = QJsonDocument::fromJson(raw);
                         if (doc.isObject()) {
@@ -273,7 +373,6 @@ int runGlowOverlay(int argc, char *argv[]) {
                                 obj.value(QStringLiteral("mode")).toString().trimmed(),
                                 obj.value(QStringLiteral("message")).toString().trimmed(),
                                 obj.value(QStringLiteral("intensity")).toDouble(-1.0),
-                                obj.value(QStringLiteral("tokens")).toInteger(0),
                                 obj.value(QStringLiteral("timeoutMs")).toInt(0));
                         }
                     } else {
@@ -281,7 +380,7 @@ int runGlowOverlay(int argc, char *argv[]) {
                         const qsizetype sep = line.indexOf(QLatin1Char('\t'));
                         const QString cmd = sep >= 0 ? line.left(sep).trimmed() : line;
                         const QString mode = sep >= 0 ? line.mid(sep + 1).trimmed() : QString();
-                        applyStateUpdate(cmd, mode, {}, -1.0, 0, 0);
+                        applyStateUpdate(cmd, mode, {}, -1.0, 0);
                     }
                     client->disconnectFromServer();
                 });

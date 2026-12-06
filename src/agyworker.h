@@ -70,10 +70,12 @@ private:
     State m_state = State::Idle;
     QString m_currentModel;
     int m_turns = 0;
+    int m_consecutiveStartFailures = 0;
 
     QPointer<QLocalSocket> m_activeClient;
     QQueue<PendingRequest> m_pendingQueue;
 
     QTimer m_idleTimer;
+    QTimer m_warmupTimer;
     QTimer m_requestTimer;
 };

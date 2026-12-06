@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -13,6 +14,7 @@
 #include "backend.h"
 #include "cli.h"
 #include "glow.h"
+#include "store.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -45,8 +47,17 @@ int main(int argc, char *argv[]) {
     backend.setHoldEventLoop(true);
 
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
-    if (shot.isEmpty())
-        backend.startIpcServer();
+    if (shot.isEmpty() && !backend.startIpcServer()) {
+        QLocalSocket sock;
+        sock.connectToServer(Store().socketPath());
+        if (sock.waitForConnected(200)) {
+            sock.write("open\n");
+            sock.flush();
+            sock.waitForBytesWritten(150);
+            sock.disconnectFromServer();
+            return 0;
+        }
+    }
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

@@ -6,13 +6,16 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QTextStream>
+#include <QThread>
 #include <QUuid>
 
 #include <cstdio>
@@ -77,6 +80,28 @@ bool isIpcListening(const QString &socketPath) {
         return false;
     socket.disconnectFromServer();
     return true;
+}
+
+bool acquireRecordingLock(const Store &store, QLockFile &lock) {
+    QDir().mkpath(store.runtimeDir());
+    lock.setStaleLockTime(5000);
+    return lock.tryLock(3000);
+}
+
+bool hasLiveHeadlessRecording(const Store &store, RecordingState *out) {
+    const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
+    if (rec.valid() && Pipeline::isRecordingProcessAlive(rec)) {
+        if (out)
+            *out = rec;
+        return true;
+    }
+    if (rec.valid()) {
+        QFile::remove(rec.wavPath);
+        Pipeline::clearRecordingState(store.recordingStatePath());
+    }
+    if (out)
+        *out = RecordingState{};
+    return false;
 }
 
 struct CliOptions {
@@ -208,8 +233,7 @@ QJsonObject resultToJson(const PipelineResult &result) {
 int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const AppConfig &config,
                              const CliOptions &opts, const RecordingState &state) {
     QString stopErr;
-    Pipeline::stopDetachedRecorder(state.pid, &stopErr);
-    Pipeline::clearRecordingState(store.recordingStatePath());
+    Pipeline::stopDetachedRecorder(state, &stopErr);
 
     const int durationMs = static_cast<int>(
         qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - state.startedAtMs));
@@ -219,7 +243,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
         const QString err = stopErr.isEmpty() ? QStringLiteral("No audio was recorded.") : stopErr;
         if (config.borderGlow) {
             Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("error"),
-                                   Store::findMode(config, config.activeModeId).name, err, 0, 4500);
+                                   Store::findMode(config, config.activeModeId).name, err, 4500);
         } else if (config.notifyOnEvents) {
             Pipeline notifier;
             notifier.sendNotification(QStringLiteral("Vox"), err, 6000);
@@ -242,19 +266,22 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
 
     const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : config.autoPaste;
     PipelineResult captured;
+    bool finished = false;
     QObject::connect(&pipeline, &Pipeline::finished, &app, [&](const PipelineResult &res) {
         captured = res;
+        finished = true;
         app.quit();
     });
 
     pipeline.runAudioPipeline(state.wavPath, config, opts.modeId, opts.language, doPaste, durationMs);
-    app.exec();
+    if (!finished)
+        app.exec();
     QFile::remove(state.wavPath);
 
     if (!captured.ok) {
         if (config.borderGlow) {
             Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(),
-                                   QStringLiteral("error"), activeModeName, captured.error, 0, 4500);
+                                   QStringLiteral("error"), activeModeName, captured.error, 4500);
         } else {
             Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
             if (config.notifyOnEvents)
@@ -283,10 +310,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
     store.recordUsage(captured.usages);
 
     if (config.borderGlow) {
-        const QString preview = Pipeline::compactPreview(captured.finalText, 130);
-        const qint64 tokens = Pipeline::sumUsageTokens(captured.usages);
-        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("done"),
-                               captured.modeName, preview, tokens, 2800);
+        Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("done"));
     } else {
         Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
         if (config.notifyOnEvents) {
@@ -341,7 +365,7 @@ int runCli(int argc, char *argv[]) {
 
     if (opts.command == QLatin1String("status")) {
         const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
-        const bool recAlive = rec.valid() && Pipeline::isProcessAlive(rec.pid);
+        const bool recAlive = Pipeline::isRecordingProcessAlive(rec);
         const bool guiRunning = isIpcListening(store.socketPath());
         const bool workerRunning = isIpcListening(store.workerSocketPath());
         const bool openaiKeyConfigured = !config.openaiApiKey.trimmed().isEmpty()
@@ -576,7 +600,36 @@ int runCli(int argc, char *argv[]) {
 
     if (opts.command == QLatin1String("toggle")) {
         const bool hasOverrides = !opts.modeId.isEmpty() || !opts.language.isEmpty() || opts.hasPasteFlag;
+        QLockFile recLock(store.runtimeDir() + QStringLiteral("/vox-recording.lock"));
+        if (!acquireRecordingLock(store, recLock)) {
+            const QString err = QStringLiteral("Dictation state is busy; try again.");
+            if (opts.json)
+                printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+            else
+                QTextStream(stderr) << err << "\n";
+            return 1;
+        }
+
+        RecordingState rec;
+        if (hasLiveHeadlessRecording(store, &rec)) {
+            if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
+                RecordingState updated = rec;
+                updated.forceStop = true;
+                Pipeline::writeRecordingState(store.recordingStatePath(), updated);
+                recLock.unlock();
+                if (opts.json)
+                    printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
+                else
+                    QTextStream(stdout) << "Stopping recording.\n";
+                return 0;
+            }
+            Pipeline::clearRecordingState(store.recordingStatePath());
+            recLock.unlock();
+            return executeStopAndTranscribe(app, store, config, opts, rec);
+        }
+
         if (!hasOverrides && sendIpc(store.socketPath(), QStringLiteral("toggle"))) {
+            recLock.unlock();
             if (opts.json)
                 printJson({{QStringLiteral("ok"), true}, {QStringLiteral("via"), QStringLiteral("gui")}});
             else
@@ -584,27 +637,13 @@ int runCli(int argc, char *argv[]) {
             return 0;
         }
 
-        const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
-        if (rec.valid() && Pipeline::isProcessAlive(rec.pid)) {
-            if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
-                RecordingState updated = rec;
-                updated.forceStop = true;
-                Pipeline::writeRecordingState(store.recordingStatePath(), updated);
-                if (opts.json)
-                    printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
-                else
-                    QTextStream(stdout) << "Stopping recording.\n";
-                return 0;
-            }
-            return executeStopAndTranscribe(app, store, config, opts, rec);
-        }
-
-        Pipeline::clearRecordingState(store.recordingStatePath());
         const QString wavPath = store.runtimeDir() + QStringLiteral("/vox-rec-")
                                 + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
         QString startErr;
-        if (!Pipeline::startDetachedRecording(store.recordingStatePath(), wavPath, QStringLiteral("pw-record"),
-                                              &startErr)) {
+        const bool started = Pipeline::startDetachedRecording(store.recordingStatePath(), wavPath,
+                                                              QStringLiteral("pw-record"), &startErr);
+        recLock.unlock();
+        if (!started) {
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), startErr}});
             else
@@ -629,25 +668,30 @@ int runCli(int argc, char *argv[]) {
     }
 
     if (opts.command == QLatin1String("start")) {
-        if (sendIpc(store.socketPath(), QStringLiteral("start"))) {
+        QLockFile recLock(store.runtimeDir() + QStringLiteral("/vox-recording.lock"));
+        if (!acquireRecordingLock(store, recLock)) {
+            const QString err = QStringLiteral("Dictation state is busy; try again.");
             if (opts.json)
-                printJson({{QStringLiteral("ok"), true}, {QStringLiteral("via"), QStringLiteral("gui")}});
+                printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
             else
-                QTextStream(stdout) << "Started via running Vox window.\n";
-            return 0;
+                QTextStream(stderr) << err << "\n";
+            return 1;
         }
-        const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
-        if (rec.valid() && Pipeline::isProcessAlive(rec.pid)) {
+
+        RecordingState rec;
+        if (hasLiveHeadlessRecording(store, &rec)) {
             if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
                 RecordingState updated = rec;
                 updated.forceStop = true;
                 Pipeline::writeRecordingState(store.recordingStatePath(), updated);
+                recLock.unlock();
                 if (opts.json)
                     printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
                 else
                     QTextStream(stdout) << "Stopping recording.\n";
                 return 0;
             }
+            recLock.unlock();
             const QString err = QStringLiteral("Already recording.");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
@@ -655,11 +699,23 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stderr) << err << "\n";
             return 1;
         }
+
+        if (sendIpc(store.socketPath(), QStringLiteral("start"))) {
+            recLock.unlock();
+            if (opts.json)
+                printJson({{QStringLiteral("ok"), true}, {QStringLiteral("via"), QStringLiteral("gui")}});
+            else
+                QTextStream(stdout) << "Started via running Vox window.\n";
+            return 0;
+        }
+
         const QString wavPath = store.runtimeDir() + QStringLiteral("/vox-rec-")
                                 + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
         QString startErr;
-        if (!Pipeline::startDetachedRecording(store.recordingStatePath(), wavPath, QStringLiteral("pw-record"),
-                                              &startErr)) {
+        const bool started = Pipeline::startDetachedRecording(store.recordingStatePath(), wavPath,
+                                                              QStringLiteral("pw-record"), &startErr);
+        recLock.unlock();
+        if (!started) {
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), startErr}});
             else
@@ -685,16 +741,42 @@ int runCli(int argc, char *argv[]) {
 
     if (opts.command == QLatin1String("stop")) {
         const bool hasOverrides = !opts.modeId.isEmpty() || !opts.language.isEmpty() || opts.hasPasteFlag;
-        if (!hasOverrides && sendIpc(store.socketPath(), QStringLiteral("stop"))) {
+        QLockFile recLock(store.runtimeDir() + QStringLiteral("/vox-recording.lock"));
+        if (!acquireRecordingLock(store, recLock)) {
+            const QString err = QStringLiteral("Dictation state is busy; try again.");
+            if (opts.json)
+                printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+            else
+                QTextStream(stderr) << err << "\n";
+            return 1;
+        }
+
+        RecordingState rec;
+        bool hasRec = hasLiveHeadlessRecording(store, &rec);
+        if (!hasRec && !hasOverrides && sendIpc(store.socketPath(), QStringLiteral("stop"))) {
+            recLock.unlock();
             if (opts.json)
                 printJson({{QStringLiteral("ok"), true}, {QStringLiteral("via"), QStringLiteral("gui")}});
             else
                 QTextStream(stdout) << "Stopped via running Vox window.\n";
             return 0;
         }
-        RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
-        if (!rec.valid() || !Pipeline::isProcessAlive(rec.pid)) {
-            Pipeline::clearRecordingState(store.recordingStatePath());
+        if (!hasRec) {
+            // Handle quick press-release taps where `vox stop` wins the process race before `vox start` writes state.
+            recLock.unlock();
+            QThread::msleep(60);
+            if (!acquireRecordingLock(store, recLock)) {
+                const QString err = QStringLiteral("Dictation state is busy; try again.");
+                if (opts.json)
+                    printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+                else
+                    QTextStream(stderr) << err << "\n";
+                return 1;
+            }
+            hasRec = hasLiveHeadlessRecording(store, &rec);
+        }
+        if (!hasRec) {
+            recLock.unlock();
             const QString err = QStringLiteral("No active recording.");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
@@ -705,6 +787,7 @@ int runCli(int argc, char *argv[]) {
         if (rec.waitingPid > 0 && Pipeline::isProcessAlive(rec.waitingPid)) {
             rec.forceStop = true;
             Pipeline::writeRecordingState(store.recordingStatePath(), rec);
+            recLock.unlock();
             if (opts.json)
                 printJson({{QStringLiteral("ok"), true}, {QStringLiteral("stopping"), true}});
             else
@@ -716,6 +799,7 @@ int runCli(int argc, char *argv[]) {
             rec.waitingPid = QCoreApplication::applicationPid();
             rec.forceStop = false;
             Pipeline::writeRecordingState(store.recordingStatePath(), rec);
+            recLock.unlock();
 
             int silentStreakMs = 0;
             bool cancelled = false;
@@ -724,7 +808,7 @@ int runCli(int argc, char *argv[]) {
             poll.setInterval(150);
             QObject::connect(&poll, &QTimer::timeout, &waitLoop, [&]() {
                 const RecordingState latest = Pipeline::readRecordingState(store.recordingStatePath());
-                if (!latest.valid() || !Pipeline::isProcessAlive(latest.pid)) {
+                if (!Pipeline::isRecordingProcessAlive(latest)) {
                     cancelled = true;
                     waitLoop.quit();
                     return;
@@ -746,14 +830,46 @@ int runCli(int argc, char *argv[]) {
             waitLoop.exec();
             if (cancelled)
                 return 0;
-            rec = Pipeline::readRecordingState(store.recordingStatePath());
-            if (!rec.valid() || !Pipeline::isProcessAlive(rec.pid))
+
+            if (!acquireRecordingLock(store, recLock))
+                return 1;
+            if (!hasLiveHeadlessRecording(store, &rec)) {
+                recLock.unlock();
                 return 0;
+            }
+            Pipeline::clearRecordingState(store.recordingStatePath());
+            recLock.unlock();
+            return executeStopAndTranscribe(app, store, config, opts, rec);
         }
+
+        Pipeline::clearRecordingState(store.recordingStatePath());
+        recLock.unlock();
         return executeStopAndTranscribe(app, store, config, opts, rec);
     }
 
     if (opts.command == QLatin1String("cancel")) {
+        QLockFile recLock(store.runtimeDir() + QStringLiteral("/vox-recording.lock"));
+        if (acquireRecordingLock(store, recLock)) {
+            RecordingState rec;
+            if (hasLiveHeadlessRecording(store, &rec)) {
+                Pipeline::clearRecordingState(store.recordingStatePath());
+                recLock.unlock();
+                Pipeline::stopDetachedRecorder(rec);
+                if (!rec.wavPath.isEmpty())
+                    QFile::remove(rec.wavPath);
+                Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
+                if (config.notifyOnEvents && !config.borderGlow) {
+                    Pipeline notifier;
+                    notifier.sendNotification(QStringLiteral("Vox"), QStringLiteral("Cancelled"), 3000);
+                }
+                if (opts.json)
+                    printJson({{QStringLiteral("ok"), true}, {QStringLiteral("cancelled"), true}});
+                else
+                    QTextStream(stdout) << "Cancelled.\n";
+                return 0;
+            }
+            recLock.unlock();
+        }
         if (sendIpc(store.socketPath(), QStringLiteral("cancel"))) {
             if (opts.json)
                 printJson({{QStringLiteral("ok"), true}, {QStringLiteral("via"), QStringLiteral("gui")}});
@@ -761,11 +877,6 @@ int runCli(int argc, char *argv[]) {
                 QTextStream(stdout) << "Cancelled.\n";
             return 0;
         }
-        const RecordingState rec = Pipeline::readRecordingState(store.recordingStatePath());
-        if (rec.valid() && Pipeline::isProcessAlive(rec.pid))
-            Pipeline::stopDetachedRecorder(rec.pid);
-        if (!rec.wavPath.isEmpty())
-            QFile::remove(rec.wavPath);
         Pipeline::clearRecordingState(store.recordingStatePath());
         Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("hide"));
         if (config.notifyOnEvents && !config.borderGlow) {
@@ -793,12 +904,15 @@ int runCli(int argc, char *argv[]) {
         Pipeline pipeline(tools);
         const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : false;
         PipelineResult captured;
+        bool finished = false;
         QObject::connect(&pipeline, &Pipeline::finished, &app, [&](const PipelineResult &res) {
             captured = res;
+            finished = true;
             app.quit();
         });
         pipeline.runAudioPipeline(opts.positional, config, opts.modeId, opts.language, doPaste, 0);
-        app.exec();
+        if (!finished)
+            app.exec();
 
         if (!captured.ok) {
             if (opts.json)
@@ -811,6 +925,7 @@ int runCli(int argc, char *argv[]) {
         HistoryEntry entry;
         entry.id = QUuid::createUuid().toString(QUuid::Id128).left(12);
         entry.timestamp = QDateTime::currentDateTime().toString(Qt::ISODate);
+        entry.durationMs = captured.durationMs;
         entry.modeId = captured.modeId;
         entry.modeName = captured.modeName;
         entry.language = captured.language;
@@ -818,7 +933,9 @@ int runCli(int argc, char *argv[]) {
         entry.postProcessBackend = captured.postProcessBackend;
         entry.rawText = captured.rawText;
         entry.finalText = captured.finalText;
+        entry.usages = captured.usages;
         store.appendHistory(entry);
+        store.recordUsage(captured.usages);
 
         if (opts.json)
             printJson(resultToJson(captured));
@@ -846,12 +963,15 @@ int runCli(int argc, char *argv[]) {
         Pipeline pipeline(tools);
         const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : false;
         PipelineResult captured;
+        bool finished = false;
         QObject::connect(&pipeline, &Pipeline::finished, &app, [&](const PipelineResult &res) {
             captured = res;
+            finished = true;
             app.quit();
         });
         pipeline.runTextPipeline(input, config, opts.modeId, opts.backend, opts.language, doPaste);
-        app.exec();
+        if (!finished)
+            app.exec();
 
         if (!captured.ok) {
             if (opts.json)
@@ -864,6 +984,7 @@ int runCli(int argc, char *argv[]) {
         HistoryEntry entry;
         entry.id = QUuid::createUuid().toString(QUuid::Id128).left(12);
         entry.timestamp = QDateTime::currentDateTime().toString(Qt::ISODate);
+        entry.durationMs = captured.durationMs;
         entry.modeId = captured.modeId;
         entry.modeName = captured.modeName;
         entry.language = captured.language;
@@ -871,7 +992,9 @@ int runCli(int argc, char *argv[]) {
         entry.postProcessBackend = captured.postProcessBackend;
         entry.rawText = captured.rawText;
         entry.finalText = captured.finalText;
+        entry.usages = captured.usages;
         store.appendHistory(entry);
+        store.recordUsage(captured.usages);
 
         if (opts.json)
             printJson(resultToJson(captured));
