@@ -228,7 +228,7 @@ void main() {
 
     // Suppress bright lightning over the inner readable HUD text area inside the cloud.
     float hudSafe = smoothstep(56.0, 92.0, length(vec2(cp.x * 0.34, max(cp.y - 68.0, 0.0) * 1.15)));
-    float rimMask = smoothstep(-14.0, 8.0, dBase) * smoothstep(92.0, 14.0, dBase)
+    float rimMask = smoothstep(-14.0, 8.0, dBase) * (1.0 - smoothstep(14.0, 92.0, dBase))
                     * mix(outerFeather, 1.0, topFactor * 0.85)
                     * mix(0.28, 1.0, hudSafe);
 
@@ -250,7 +250,7 @@ void main() {
     float ridge1 = abs(fbm5(q * 4.2 + wb * 1.30 + vec2(t * 0.18, 1.5)));
     float ridge2 = abs(fbm5(q * 4.9 - wb * 1.20 + vec2(6.3, -t * 0.16)));
 
-    float branchZone = smoothstep(4.0, 22.0, dBase) * smoothstep(104.0, 24.0, dBase) * outerFeather * mix(0.35, 1.0, hudSafe);
+    float branchZone = smoothstep(4.0, 22.0, dBase) * (1.0 - smoothstep(24.0, 104.0, dBase)) * outerFeather * mix(0.35, 1.0, hudSafe);
     float branchActivity = clamp(max(envelopeA, envelopeB) * 0.65 + topFactor * 0.80, 0.0, 1.25) * boltPower;
     float forkA = (exp(-ridge1 * 30.0) * 0.95 + exp(-ridge1 * 9.0) * 0.36) * branchZone * branchActivity;
     float forkB = (exp(-ridge2 * 32.0) * 0.90 + exp(-ridge2 * 9.5) * 0.34) * branchZone * branchActivity;

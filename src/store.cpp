@@ -337,6 +337,18 @@ QList<HistoryEntry> Store::loadHistory() const {
 }
 
 bool Store::saveHistory(const QList<HistoryEntry> &entries, QString *error) const {
+    QDir().mkpath(m_dataDir);
+    QLockFile lock(m_dataDir + QStringLiteral("/vox-data.lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(3000)) {
+        if (error)
+            *error = QStringLiteral("Timed out locking Vox data directory.");
+        return false;
+    }
+    return saveHistoryUnlocked(entries, error);
+}
+
+bool Store::saveHistoryUnlocked(const QList<HistoryEntry> &entries, QString *error) const {
     QJsonArray arr;
     const int limit = qMin<int>(entries.size(), kMaxHistoryEntries);
     for (int i = 0; i < limit; ++i) {
@@ -387,7 +399,7 @@ bool Store::appendHistory(const HistoryEntry &entry, QString *error) const {
     entries.prepend(entry);
     while (entries.size() > kMaxHistoryEntries)
         entries.removeLast();
-    return saveHistory(entries, error);
+    return saveHistoryUnlocked(entries, error);
 }
 
 QList<ModelUsageStats> Store::loadUsage() const {
@@ -421,6 +433,18 @@ QList<ModelUsageStats> Store::loadUsage() const {
 }
 
 bool Store::saveUsage(const QList<ModelUsageStats> &stats, QString *error) const {
+    QDir().mkpath(m_dataDir);
+    QLockFile lock(m_dataDir + QStringLiteral("/vox-data.lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(3000)) {
+        if (error)
+            *error = QStringLiteral("Timed out locking Vox data directory.");
+        return false;
+    }
+    return saveUsageUnlocked(stats, error);
+}
+
+bool Store::saveUsageUnlocked(const QList<ModelUsageStats> &stats, QString *error) const {
     QList<ModelUsageStats> sorted = stats;
     std::sort(sorted.begin(), sorted.end(), [](const ModelUsageStats &a, const ModelUsageStats &b) {
         if (a.totalTokens != b.totalTokens)
@@ -502,7 +526,7 @@ bool Store::recordUsage(const QList<TokenUsage> &events, QString *error) const {
         }
     }
 
-    return saveUsage(stats, error);
+    return saveUsageUnlocked(stats, error);
 }
 
 bool Store::resetUsage(QString *error) const {

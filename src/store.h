@@ -111,6 +111,8 @@ public:
     static QString slugifyModeId(const QString &name);
 
 private:
+    bool saveHistoryUnlocked(const QList<HistoryEntry> &entries, QString *error) const;
+    bool saveUsageUnlocked(const QList<ModelUsageStats> &stats, QString *error) const;
     static bool writeJsonAtomic(const QString &path, const QByteArray &data, QString *error, bool ownerOnly = false);
 
     QString m_configDir;

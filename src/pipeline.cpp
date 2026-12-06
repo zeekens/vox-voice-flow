@@ -933,6 +933,9 @@ void Pipeline::runDirectAgy(
 
     proc->start(m_tools.agy, args);
     proc->closeWriteChannel();
+    attachProcessTimeout(proc, kSubprocessTimeoutMs, [onDone, prog = m_tools.agy]() {
+        onDone(false, {}, QStringLiteral("%1 timed out.").arg(prog), {});
+    });
 }
 
 void Pipeline::finishWithText(const QString &text) {
@@ -1105,8 +1108,9 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
             pasteTimeout->setSingleShot(true);
             pasteTimeout->setInterval(kDeliveryTimeoutMs);
             connect(pasteTimeout, &QTimer::timeout, this, [this, pasteProc, complete]() {
-                if (m_deliveryProcess == pasteProc)
-                    m_deliveryProcess.clear();
+                if (m_deliveryProcess != pasteProc)
+                    return;
+                m_deliveryProcess.clear();
                 disconnect(pasteProc, nullptr, this, nullptr);
                 if (pasteProc->state() != QProcess::NotRunning) {
                     pasteProc->kill();
@@ -1143,8 +1147,9 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
     copyTimeout->setSingleShot(true);
     copyTimeout->setInterval(kDeliveryTimeoutMs);
     connect(copyTimeout, &QTimer::timeout, this, [this, copyProc, complete]() {
-        if (m_deliveryProcess == copyProc)
-            m_deliveryProcess.clear();
+        if (m_deliveryProcess != copyProc)
+            return;
+        m_deliveryProcess.clear();
         disconnect(copyProc, nullptr, this, nullptr);
         if (copyProc->state() != QProcess::NotRunning) {
             copyProc->kill();
@@ -1333,7 +1338,7 @@ bool Pipeline::isRecordingProcessAlive(const RecordingState &state) {
     QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(state.pid));
     if (cmdline.open(QIODevice::ReadOnly)) {
         const QByteArray raw = cmdline.readAll();
-        if (!raw.isEmpty() && !raw.contains(state.wavPath.toUtf8()))
+        if (raw.isEmpty() || !raw.contains(state.wavPath.toUtf8()))
             return false;
     }
     return true;

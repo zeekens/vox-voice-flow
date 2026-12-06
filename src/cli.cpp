@@ -480,6 +480,10 @@ int runCli(int argc, char *argv[]) {
             QTextStream(stderr) << saveErr << "\n";
             return 1;
         }
+        if (key == QLatin1String("glow") && !updated.borderGlow) {
+            Pipeline::setGlowState(store, updated, QCoreApplication::applicationFilePath(),
+                                   QStringLiteral("hide"));
+        }
         if (opts.json)
             printJson({{QStringLiteral("ok"), true}, {QStringLiteral("key"), key}});
         else
