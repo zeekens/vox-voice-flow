@@ -145,21 +145,21 @@ void main() {
     float cw = mix(1.0, 1.50, u_cloudExpand);
     float ch = mix(0.0, 22.0, u_cloudExpand);
 
-    // Upper bridge lobes pour seamlessly out from behind the top notch/bar down into a compact cloud belly.
-    float dCloud = sdEllipsePx(cp, vec2(0.0, 36.0), vec2(110.0 * cw, 28.0));
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(0.0, 68.0 + ch * 0.55), vec2(124.0 * cw, 31.0 + ch * 0.35)), 24.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-84.0 * cw, 62.0 + ch * 0.35), vec2(62.0 * cw, 27.0 + ch * 0.30)), 22.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(84.0 * cw, 62.0 + ch * 0.35), vec2(62.0 * cw, 27.0 + ch * 0.30)), 22.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-128.0 * cw, 26.0), vec2(46.0 * cw, 22.0)), 20.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(128.0 * cw, 26.0), vec2(46.0 * cw, 22.0)), 20.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-46.0 * cw, 74.0 + ch * 0.80), vec2(58.0 * cw, 25.0 + ch * 0.25)), 20.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(46.0 * cw, 74.0 + ch * 0.80), vec2(58.0 * cw, 25.0 + ch * 0.25)), 20.0);
+    // Upper bridge lobes pour seamlessly out from behind the top notch/bar down into a smooth, wide cloud sweep.
+    float dCloud = sdEllipsePx(cp, vec2(0.0, 32.0), vec2(138.0 * cw, 28.0));
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(0.0, 64.0 + ch * 0.55), vec2(158.0 * cw, 32.0 + ch * 0.35)), 34.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-118.0 * cw, 56.0 + ch * 0.35), vec2(82.0 * cw, 29.0 + ch * 0.30)), 32.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(118.0 * cw, 56.0 + ch * 0.35), vec2(82.0 * cw, 29.0 + ch * 0.30)), 32.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-178.0 * cw, 22.0), vec2(68.0 * cw, 26.0)), 30.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(178.0 * cw, 22.0), vec2(68.0 * cw, 26.0)), 30.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-74.0 * cw, 68.0 + ch * 0.80), vec2(78.0 * cw, 26.0 + ch * 0.25)), 30.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(74.0 * cw, 68.0 + ch * 0.80), vec2(78.0 * cw, 26.0 + ch * 0.25)), 30.0);
 
-    float dBase = smin(dAperture, dCloud, 22.0);
+    float dBase = smin(dAperture, dCloud, 38.0);
 
     // Secondary top contour hugging just below the 35px notch so lightning flows both above and below the HUD.
-    float dNotchBar = sdRoundedBox(vec2(cp.x, px.y - 14.0), vec2(118.0 * cw, 18.0), 12.0);
-    float dTopPath = smin(dAperture, dNotchBar, 14.0);
+    float dNotchBar = sdRoundedBox(vec2(cp.x, px.y - 14.0), vec2(150.0 * cw, 18.0), 14.0);
+    float dTopPath = smin(dAperture, dNotchBar, 20.0);
     float topArchMask = smoothstep(2.0, 14.0, dTopPath - dBase);
 
     // Fast interior early-out (>85% of inner workspace stays crisp and zero-cost).
@@ -176,13 +176,13 @@ void main() {
     // 2. Volumetric dark cumulonimbus storm cloud & subtle edge mist.
     float cloudNoise = fbm4(px * 0.0115 + vec2(t * 0.07, -t * 0.04));
     float cloudDetail = fbm3(px * 0.026 - vec2(t * 0.11, t * 0.03));
-    float dCloudOrganic = dCloud + cloudNoise * 13.0 + cloudDetail * 5.0;
+    float dCloudOrganic = dCloud + cloudNoise * 16.0 + cloudDetail * 6.0;
 
     float cloudAlpha = (1.0 - smoothstep(-22.0, 32.0, dCloudOrganic)) * 0.94;
     float edgeMist = (1.0 - smoothstep(-10.0 * bs, 42.0 * bs, dBase + cloudNoise * 14.0 * bs)) * (0.14 + 0.16 * boltPower) * outerFeather;
     float mistAlpha = max(cloudAlpha, edgeMist);
 
-    float topFactor = exp(-pow(cp.x / (185.0 * cw), 2.0)) * (1.0 - smoothstep(-10.0, 145.0, px.y));
+    float topFactor = exp(-pow(cp.x / (230.0 * cw), 2.0)) * (1.0 - smoothstep(-10.0, 165.0, px.y));
     float billowShade = clamp(0.5 + 0.5 * cloudNoise, 0.0, 1.0);
     float puffSculpt = smoothstep(0.25, 0.85, clamp(0.5 + 0.5 * (cloudNoise * 0.7 + cloudDetail * 0.4), 0.0, 1.0));
 

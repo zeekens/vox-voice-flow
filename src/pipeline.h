@@ -96,6 +96,7 @@ public:
     static bool stopDetachedRecorder(qint64 pid, QString *error = nullptr);
     static bool stopDetachedRecorder(const RecordingState &state, QString *error = nullptr);
     static double wavTailRms(const QString &wavPath, int windowMs);
+    static double wavPeakWindowRms(const QString &wavPath, int windowMs = 100);
     static bool isLikelyHardwareHoldTimeout(qint64 elapsedMs, const QString &wavPath);
 
     // Pure prompt and text helpers.
@@ -110,6 +111,7 @@ public:
     static QString buildPostProcessPrompt(const QString &rawText, const Mode &mode, const QString &language,
                                           const QStringList &terms, const QList<ReplacementRule> &replacements);
     static QString cleanModelOutput(const QString &raw);
+    static bool isLikelyPromptEcho(const QString &text, const QStringList &hints);
     static QString shellQuote(const QString &arg);
     static TokenUsage parseOpenAiUsage(const QJsonObject &responseObj, const QString &model,
                                        int fallbackDurationMs = 0);

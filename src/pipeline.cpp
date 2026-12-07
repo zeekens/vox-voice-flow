@@ -11,6 +11,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QUrl>
 #include <QThread>
 #include <QTimer>
@@ -240,6 +241,17 @@ void Pipeline::runAudioPipeline(const QString &wavPath, const AppConfig &config,
     if (!wavInfo.exists() || wavInfo.size() <= kMinWavBytes) {
         PipelineResult res;
         res.error = QStringLiteral("Audio file is missing or empty: ") + wavPath;
+        emit finished(res);
+        return;
+    }
+
+    const double peakRms = wavPeakWindowRms(wavInfo.absoluteFilePath(), 100);
+    if (peakRms >= 0.0 && peakRms < 85.0) {
+        PipelineResult res;
+        res.durationMs = durationMs;
+        res.transcriptionBackend = config.transcriptionBackend;
+        res.postProcessBackend = config.postProcessBackend;
+        res.error = QStringLiteral("No speech detected in recording.");
         emit finished(res);
         return;
     }
@@ -606,9 +618,12 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
         if (!rule.to.isEmpty() && !hints.contains(rule.to))
             hints.append(rule.to);
     }
+    QStringList sentHints;
     // gpt-4o-transcribe-diarize rejects the prompt parameter on /v1/audio/transcriptions.
-    if (!hints.isEmpty() && !model.contains(QStringLiteral("diarize"), Qt::CaseInsensitive))
+    if (!hints.isEmpty() && !model.contains(QStringLiteral("diarize"), Qt::CaseInsensitive)) {
+        sentHints = hints;
         addField(QStringLiteral("prompt"), hints.join(QStringLiteral(", ")).toUtf8());
+    }
 
     const bool isMp3 = audioPath.endsWith(QStringLiteral(".mp3"), Qt::CaseInsensitive);
     QHttpPart filePart;
@@ -631,7 +646,7 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
     multiPart->setParent(reply);
     m_activeReply = reply;
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, model, twoStage]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, model, twoStage, sentHints]() {
         if (reply != m_activeReply) {
             reply->deleteLater();
             return;
@@ -658,7 +673,7 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
         }
 
         const QString text = cleanModelOutput(obj.value(QStringLiteral("text")).toString());
-        if (text.isEmpty()) {
+        if (text.isEmpty() || isLikelyPromptEcho(text, sentHints)) {
             failJob(QStringLiteral("No speech detected in recording."));
             return;
         }
@@ -1672,6 +1687,99 @@ double Pipeline::wavTailRms(const QString &wavPath, int windowMs) {
     return std::sqrt(sumSq / static_cast<double>(sampleCount));
 }
 
+double Pipeline::wavPeakWindowRms(const QString &wavPath, int windowMs) {
+    QFile file(wavPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0.0;
+    const qint64 totalSize = file.size();
+    if (totalSize <= kMinWavBytes)
+        return 0.0;
+
+    const QByteArray riffHdr = file.read(12);
+    if (riffHdr.size() < 12 || riffHdr.left(4) != "RIFF" || riffHdr.mid(8, 4) != "WAVE")
+        return -1.0;
+
+    bool foundFmt = false;
+    bool foundData = false;
+    quint16 audioFormat = 0;
+    quint16 channels = 1;
+    quint32 sampleRate = 16000;
+    quint16 bitsPerSample = 0;
+    qint64 dataOffset = kMinWavBytes;
+    qint64 dataSize = totalSize - kMinWavBytes;
+
+    qint64 offset = 12;
+    while (offset + 8 <= totalSize) {
+        if (!file.seek(offset))
+            break;
+        const QByteArray ch = file.read(8);
+        if (ch.size() < 8)
+            break;
+        const QByteArray id = ch.left(4);
+        const quint32 chunkSize = qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(ch.constData() + 4));
+        const qint64 payloadOffset = offset + 8;
+
+        if (id == "fmt " && chunkSize >= 16 && payloadOffset + 16 <= totalSize) {
+            const QByteArray fmt = file.read(16);
+            if (fmt.size() == 16) {
+                const auto *rawFmt = reinterpret_cast<const uchar *>(fmt.constData());
+                audioFormat = qFromLittleEndian<quint16>(rawFmt);
+                channels = qFromLittleEndian<quint16>(rawFmt + 2);
+                sampleRate = qFromLittleEndian<quint32>(rawFmt + 4);
+                bitsPerSample = qFromLittleEndian<quint16>(rawFmt + 14);
+                foundFmt = true;
+            }
+        } else if (id == "data") {
+            dataOffset = payloadOffset;
+            dataSize = (chunkSize == 0) ? (totalSize - payloadOffset)
+                                        : qMin<qint64>(chunkSize, totalSize - payloadOffset);
+            foundData = true;
+        }
+
+        if (foundFmt && foundData)
+            break;
+
+        const qint64 step = (static_cast<qint64>(chunkSize) + 1) & ~qint64(1);
+        if (step < 0 || payloadOffset + step <= offset)
+            break;
+        offset = payloadOffset + step;
+    }
+
+    if (!foundFmt || audioFormat != 1 || bitsPerSample != 16)
+        return -1.0;
+    if (!foundData) {
+        dataOffset = kMinWavBytes;
+        dataSize = totalSize - kMinWavBytes;
+    }
+    if (dataSize <= 1 || !file.seek(dataOffset))
+        return 0.0;
+
+    const qint64 effChannels = qMax<qint64>(1, channels);
+    const qint64 effRate = qMax<qint64>(8000, sampleRate);
+    const qint64 windowSamples = qMax<qint64>(1, (effRate * effChannels * qMax(1, windowMs)) / 1000);
+    const qint64 chunkBytes = windowSamples * 2;
+
+    double maxRms = 0.0;
+    qint64 remaining = dataSize;
+    while (remaining >= 2) {
+        const QByteArray pcm = file.read(qMin(chunkBytes, remaining));
+        if (pcm.size() < 2)
+            break;
+        remaining -= pcm.size();
+        const qsizetype sampleCount = pcm.size() / 2;
+        double sumSq = 0.0;
+        const auto *raw = reinterpret_cast<const uchar *>(pcm.constData());
+        for (qsizetype i = 0; i < sampleCount; ++i) {
+            const double sample = static_cast<double>(qFromLittleEndian<qint16>(raw + i * 2));
+            sumSq += sample * sample;
+        }
+        const double rms = std::sqrt(sumSq / static_cast<double>(sampleCount));
+        if (rms > maxRms)
+            maxRms = rms;
+    }
+    return maxRms;
+}
+
 bool Pipeline::isLikelyHardwareHoldTimeout(qint64 elapsedMs, const QString &wavPath) {
     return elapsedMs >= 8500 && elapsedMs <= 9450 && wavTailRms(wavPath, 600) >= 100.0;
 }
@@ -1777,6 +1885,45 @@ QString Pipeline::cleanModelOutput(const QString &raw) {
     if (s.size() >= 2 && s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"')))
         s = s.mid(1, s.size() - 2).trimmed();
     return s;
+}
+
+bool Pipeline::isLikelyPromptEcho(const QString &text, const QStringList &hints) {
+    if (hints.size() < 2)
+        return false;
+
+    static const QRegularExpression nonWordRe(QStringLiteral("[^\\p{L}\\p{N}]+"));
+    auto tokenize = [](const QString &s) -> QStringList {
+        QStringList out;
+        const QStringList parts = s.split(nonWordRe, Qt::SkipEmptyParts);
+        for (const QString &p : parts)
+            out.append(p.toLower());
+        return out;
+    };
+
+    const QStringList textTokens = tokenize(text);
+    if (textTokens.size() < 2)
+        return false;
+
+    QStringList hintTokens;
+    QSet<QString> hintTokenSet;
+    for (const QString &hint : hints) {
+        const QStringList parts = tokenize(hint);
+        for (const QString &tok : parts) {
+            hintTokens.append(tok);
+            hintTokenSet.insert(tok);
+        }
+    }
+    if (hintTokenSet.isEmpty())
+        return false;
+
+    if (textTokens == hintTokens)
+        return true;
+
+    for (const QString &tok : textTokens) {
+        if (!hintTokenSet.contains(tok))
+            return false;
+    }
+    return textTokens.size() >= qMin<qsizetype>(3, hintTokens.size());
 }
 
 QString Pipeline::shellQuote(const QString &arg) {

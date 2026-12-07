@@ -49,11 +49,16 @@ int lines(const QString &path) {
 }
 
 QByteArray fakeWavBytes() {
-    // 44-byte RIFF header + 160 bytes of PCM samples so wav size > 44 bytes.
-    QByteArray data("RIFF\x24\x01\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
-                    "\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\xa0\x00\x00\x00",
+    // 44-byte RIFF header + 160 bytes (80 samples) of 440 Hz tone so wav size > 44 bytes and non-silent.
+    QByteArray data("RIFF\x24\x01\x00\x00" "WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
+                    "\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00" "data\xa0\x00\x00\x00",
                     44);
-    data.append(QByteArray(160, '\0'));
+    for (int i = 0; i < 80; ++i) {
+        const qint16 sample = static_cast<qint16>(2400.0 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * i / 16000.0));
+        char le[2];
+        qToLittleEndian<qint16>(sample, reinterpret_cast<uchar *>(le));
+        data.append(le, 2);
+    }
     return data;
 }
 
@@ -1367,6 +1372,120 @@ private slots:
         QVERIFY2(capturedRequests[0].toLower().contains("x-goog-api-key: aizaunittestkey"),
                  capturedRequests[0].left(500).constData());
         QVERIFY(capturedRequests[0].contains("\"audio/wav\""));
+    }
+
+    void pipelineRejectsSilentWavAndPromptEchoHallucination() {
+        QTemporaryDir dir;
+        auto makePcmWav = [](const QByteArray &pcm) {
+            QByteArray wav = fakeWavBytes().left(44);
+            const quint32 dataSize = static_cast<quint32>(pcm.size());
+            const quint32 riffSize = 36 + dataSize;
+            qToLittleEndian<quint32>(riffSize, reinterpret_cast<uchar *>(wav.data() + 4));
+            qToLittleEndian<quint32>(dataSize, reinterpret_cast<uchar *>(wav.data() + 40));
+            wav.append(pcm);
+            return wav;
+        };
+
+        const QString silentWav = dir.filePath(QStringLiteral("silent.wav"));
+        QVERIFY(write(silentWav, makePcmWav(QByteArray(3200, '\0'))));
+        const double silentRms = Pipeline::wavPeakWindowRms(silentWav, 100);
+        QVERIFY(silentRms >= 0.0 && silentRms < 85.0);
+
+        QByteArray lowNoisePcm;
+        lowNoisePcm.reserve(3200);
+        for (int i = 0; i < 1600; ++i) {
+            const qint16 sample = (i % 2 == 0) ? 20 : -20;
+            char le[2];
+            qToLittleEndian<qint16>(sample, reinterpret_cast<uchar *>(le));
+            lowNoisePcm.append(le, 2);
+        }
+        const QString lowNoiseWav = dir.filePath(QStringLiteral("low_noise.wav"));
+        QVERIFY(write(lowNoiseWav, makePcmWav(lowNoisePcm)));
+        const double lowNoiseRms = Pipeline::wavPeakWindowRms(lowNoiseWav, 100);
+        QVERIFY(lowNoiseRms >= 0.0 && lowNoiseRms < 85.0);
+
+        const QString spokenWav = dir.filePath(QStringLiteral("spoken.wav"));
+        QVERIFY(write(spokenWav, fakeWavBytes()));
+        QVERIFY(Pipeline::wavPeakWindowRms(spokenWav, 100) > 500.0);
+
+        const QStringList hints = {QStringLiteral("Omarchy"), QStringLiteral("Superwhisper"),
+                                   QStringLiteral("Antigravity"), QStringLiteral("Hyprland"),
+                                   QStringLiteral("Codex")};
+        QVERIFY(Pipeline::isLikelyPromptEcho(QStringLiteral("Omarchy, Superwhisper, Antigravity, Hyprland, Codex."),
+                                             hints));
+        QVERIFY(Pipeline::isLikelyPromptEcho(QStringLiteral("Omarchy, Superwhisper, Antigravity"), hints));
+        QVERIFY(!Pipeline::isLikelyPromptEcho(QStringLiteral("Check Omarchy and Hyprland"), hints));
+        QVERIFY(!Pipeline::isLikelyPromptEcho(QStringLiteral("Omarchy"), hints));
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        int requestCount = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                struct ReqState {
+                    QByteArray buf;
+                    bool responded = false;
+                };
+                auto state = std::make_shared<ReqState>();
+                connect(sock, &QTcpSocket::readyRead, sock, [&, sock, state]() {
+                    if (state->responded)
+                        return;
+                    state->buf.append(sock->readAll());
+                    const qsizetype hdrEnd = state->buf.indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QByteArray hdrs = state->buf.left(hdrEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : hdrs.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            contentLen = line.mid(15).trimmed().toInt();
+                    }
+                    if (state->buf.size() < hdrEnd + 4 + contentLen)
+                        return;
+                    state->responded = true;
+                    ++requestCount;
+                    const QByteArray jsonBody(R"({"text":"Omarchy, Superwhisper, Antigravity, Hyprland, Codex."})");
+                    const QByteArray httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                                + QByteArray::number(jsonBody.size()) + "\r\nConnection: close\r\n\r\n"
+                                                + jsonBody;
+                    sock->write(httpResp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        ToolPaths tools;
+        tools.ffmpeg.clear();
+        Pipeline pipeline(tools);
+        QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
+
+        AppConfig cfg = Store::defaultConfig();
+        cfg.transcriptionBackend = QStringLiteral("openai");
+        cfg.postProcessBackend = QStringLiteral("none");
+        cfg.openaiApiKey = QStringLiteral("sk-unit-test");
+        cfg.openaiModel = QStringLiteral("gpt-4o-mini-transcribe");
+        cfg.openaiBaseUrl = QStringLiteral("http://127.0.0.1:%1/v1/audio/transcriptions").arg(server.serverPort());
+        cfg.vocabularyTerms = hints;
+        cfg.replacements.clear();
+
+        // 1. Silent WAV must fail immediately before contacting OpenAI.
+        pipeline.runAudioPipeline(silentWav, cfg, QStringLiteral("clean"), QStringLiteral("en"), false, 500);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 2000);
+        const PipelineResult silentRes = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY(!silentRes.ok);
+        QCOMPARE(silentRes.error, QStringLiteral("No speech detected in recording."));
+        QCOMPARE(requestCount, 0);
+
+        // 2. Non-silent WAV whose transcription merely echoes the prompt hints is also rejected.
+        finishedSpy.clear();
+        pipeline.runAudioPipeline(spokenWav, cfg, QStringLiteral("clean"), QStringLiteral("en"), false, 500);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+        const PipelineResult echoRes = finishedSpy.at(0).at(0).value<PipelineResult>();
+        QVERIFY(!echoRes.ok);
+        QCOMPARE(echoRes.error, QStringLiteral("No speech detected in recording."));
+        QCOMPARE(requestCount, 1);
     }
 };
 
