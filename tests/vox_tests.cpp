@@ -1172,7 +1172,7 @@ private slots:
 
     void isRecordingProcessAliveChecksCmdline() {
         QProcess proc;
-        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 5"), QStringLiteral("sh"),
+        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 5; true"), QStringLiteral("sh"),
                                           QStringLiteral("/tmp/actual-vox-test.wav")});
         QVERIFY(proc.waitForStarted(2000));
 
@@ -1239,16 +1239,28 @@ private slots:
                 {"id":"gpt-4o"},
                 {"id":"tts-1"},
                 {"id":"gpt-4o-mini-tts"},
+                {"id":"gpt-live-transcribe"},
+                {"id":"gpt-realtime-whisper"},
+                {"id":"gpt-audio"},
+                {"id":"gpt-audio-mini"},
+                {"id":"gpt-4o-audio-preview"},
+                {"id":"gpt-4o-transcribe-diarize"},
                 {"id":"whisper-1"},
                 {"id":"gpt-4o-mini-transcribe"},
                 {"id":"gpt-4o-transcribe"},
-                {"id":"custom-audio-preview"}
+                {"id":"gpt-transcribe"}
             ]})");
         const QStringList models = Pipeline::filterAndSortOpenAiVoiceModels(doc, QStringLiteral("whisper-1"));
-        QCOMPARE(models.first(), QStringLiteral("gpt-4o-transcribe"));
+        QCOMPARE(models.first(), QStringLiteral("gpt-transcribe"));
+        QVERIFY(models.contains(QStringLiteral("gpt-4o-transcribe")));
         QVERIFY(models.contains(QStringLiteral("gpt-4o-mini-transcribe")));
         QVERIFY(models.contains(QStringLiteral("whisper-1")));
-        QVERIFY(models.contains(QStringLiteral("custom-audio-preview")));
+        QVERIFY(models.contains(QStringLiteral("gpt-4o-transcribe-diarize")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-live-transcribe")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-realtime-whisper")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-audio")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-audio-mini")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o-audio-preview")));
         QVERIFY(!models.contains(QStringLiteral("tts-1")));
         QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-tts")));
         QVERIFY(!models.contains(QStringLiteral("gpt-4o")));

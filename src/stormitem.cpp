@@ -145,17 +145,22 @@ void main() {
     float cw = mix(1.0, 1.50, u_cloudExpand);
     float ch = mix(0.0, 22.0, u_cloudExpand);
 
-    // Upper bridge lobes pour seamlessly out from behind the top notch/bar down into the main cloud belly.
-    float dCloud = sdEllipsePx(cp, vec2(0.0, 22.0), vec2(175.0 * cw, 44.0));
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(0.0, 62.0 + ch * 0.65), vec2(178.0 * cw, 48.0 + ch * 0.45)), 40.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-130.0 * cw, 50.0 + ch * 0.4), vec2(118.0 * cw, 44.0 + ch * 0.35)), 38.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(130.0 * cw, 50.0 + ch * 0.4), vec2(118.0 * cw, 44.0 + ch * 0.35)), 38.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-225.0 * cw, 16.0), vec2(88.0 * cw, 38.0)), 34.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(225.0 * cw, 16.0), vec2(88.0 * cw, 38.0)), 34.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-68.0 * cw, 74.0 + ch), vec2(96.0 * cw, 42.0 + ch * 0.3)), 34.0);
-    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(68.0 * cw, 74.0 + ch), vec2(96.0 * cw, 42.0 + ch * 0.3)), 34.0);
+    // Upper bridge lobes pour seamlessly out from behind the top notch/bar down into a compact cloud belly.
+    float dCloud = sdEllipsePx(cp, vec2(0.0, 36.0), vec2(110.0 * cw, 28.0));
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(0.0, 68.0 + ch * 0.55), vec2(124.0 * cw, 31.0 + ch * 0.35)), 24.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-84.0 * cw, 62.0 + ch * 0.35), vec2(62.0 * cw, 27.0 + ch * 0.30)), 22.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(84.0 * cw, 62.0 + ch * 0.35), vec2(62.0 * cw, 27.0 + ch * 0.30)), 22.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-128.0 * cw, 26.0), vec2(46.0 * cw, 22.0)), 20.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(128.0 * cw, 26.0), vec2(46.0 * cw, 22.0)), 20.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(-46.0 * cw, 74.0 + ch * 0.80), vec2(58.0 * cw, 25.0 + ch * 0.25)), 20.0);
+    dCloud = smin(dCloud, sdEllipsePx(cp, vec2(46.0 * cw, 74.0 + ch * 0.80), vec2(58.0 * cw, 25.0 + ch * 0.25)), 20.0);
 
-    float dBase = smin(dAperture, dCloud, 52.0);
+    float dBase = smin(dAperture, dCloud, 22.0);
+
+    // Secondary top contour hugging just below the 35px notch so lightning flows both above and below the HUD.
+    float dNotchBar = sdRoundedBox(vec2(cp.x, px.y - 14.0), vec2(118.0 * cw, 18.0), 12.0);
+    float dTopPath = smin(dAperture, dNotchBar, 14.0);
+    float topArchMask = smoothstep(2.0, 14.0, dTopPath - dBase);
 
     // Fast interior early-out (>85% of inner workspace stays crisp and zero-cost).
     if (dBase > max(120.0, 165.0 * bs) && u_previewBackdrop < 0.5) {
@@ -171,13 +176,13 @@ void main() {
     // 2. Volumetric dark cumulonimbus storm cloud & subtle edge mist.
     float cloudNoise = fbm4(px * 0.0115 + vec2(t * 0.07, -t * 0.04));
     float cloudDetail = fbm3(px * 0.026 - vec2(t * 0.11, t * 0.03));
-    float dCloudOrganic = dCloud + cloudNoise * 22.0 + cloudDetail * 8.0;
+    float dCloudOrganic = dCloud + cloudNoise * 13.0 + cloudDetail * 5.0;
 
     float cloudAlpha = (1.0 - smoothstep(-22.0, 32.0, dCloudOrganic)) * 0.94;
     float edgeMist = (1.0 - smoothstep(-10.0 * bs, 42.0 * bs, dBase + cloudNoise * 14.0 * bs)) * (0.14 + 0.16 * boltPower) * outerFeather;
     float mistAlpha = max(cloudAlpha, edgeMist);
 
-    float topFactor = exp(-pow(cp.x / (290.0 * cw), 2.0)) * (1.0 - smoothstep(-10.0, 200.0, px.y));
+    float topFactor = exp(-pow(cp.x / (185.0 * cw), 2.0)) * (1.0 - smoothstep(-10.0, 145.0, px.y));
     float billowShade = clamp(0.5 + 0.5 * cloudNoise, 0.0, 1.0);
     float puffSculpt = smoothstep(0.25, 0.85, clamp(0.5 + 0.5 * (cloudNoise * 0.7 + cloudDetail * 0.4), 0.0, 1.0));
 
@@ -241,7 +246,7 @@ void main() {
     float cloudBoost = 1.0 + 0.40 * topFactor;
 
     // Suppress bright lightning over the inner readable HUD text area inside the cloud.
-    float hudSafe = smoothstep(56.0, 92.0, length(vec2(cp.x * 0.34, max(cp.y - 68.0, 0.0) * 1.15)));
+    float hudSafe = smoothstep(22.0, 34.0, length(vec2(cp.x * 0.24, (cp.y - 71.0) * 1.05)));
     float rimMask = smoothstep(-12.0 * bs, 8.0 * bs, dBase) * (1.0 - smoothstep(14.0 * bs, 92.0 * bs, dBase))
                     * mix(outerFeather, 1.0, topFactor * 0.85)
                     * mix(0.28, 1.0, hudSafe);
@@ -255,6 +260,21 @@ void main() {
     float bSheath = exp(-dBoltB * 6.6);
     float bCorona = exp(-dBoltB * 2.35) * (0.55 + 0.45 * clamp(0.5 - 0.5 * cloudNoise, 0.0, 1.0));
     float energyB = (bSheath * 0.88 + bCorona * 0.44) * rimMask * envelopeB * cloudBoost * boltPower;
+
+    // Upper notch arch bolts so lightning bridges cleanly above the HUD as well as around the lower belly.
+    float dTopBoltA = abs((dTopPath - 9.0 * bs) / (24.0 * bs) + e1 * 0.95 * wobble);
+    float dTopBoltB = abs((dTopPath - 13.0 * bs) / (26.0 * bs) + e2 * 0.98 * wobble);
+    float topRimMask = smoothstep(-8.0 * bs, 6.0 * bs, dTopPath) * (1.0 - smoothstep(10.0 * bs, 52.0 * bs, dTopPath))
+                       * topArchMask * outerFeather * mix(0.28, 1.0, hudSafe);
+    float topACore = exp(-dTopBoltA * 24.0);
+    float topASheath = exp(-dTopBoltA * 6.8);
+    float topACorona = exp(-dTopBoltA * 2.4) * (0.55 + 0.45 * billowShade);
+    float topEnergyA = (topASheath * 0.92 + topACorona * 0.46) * topRimMask * envelopeA * cloudBoost * boltPower;
+
+    float topBCore = exp(-dTopBoltB * 24.0);
+    float topBSheath = exp(-dTopBoltB * 6.6);
+    float topBCorona = exp(-dTopBoltB * 2.35) * (0.55 + 0.45 * clamp(0.5 - 0.5 * cloudNoise, 0.0, 1.0));
+    float topEnergyB = (topBSheath * 0.88 + topBCorona * 0.44) * topRimMask * envelopeB * cloudBoost * boltPower;
 
     // 5. Organic forked tendrils arcing downward from the storm cloud belly & active surges.
     vec2 wb = vec2(
@@ -277,21 +297,32 @@ void main() {
                              * (0.14 + 0.14 * max(envelopeA, envelopeB))
                              * (0.65 + 0.35 * billowShade)
                              * max(0.25, boltPower);
+    float topBloom = exp(-pow(max(dTopPath - 6.0 * bs, 0.0) / max(10.0, 26.0 * bs), 2.0))
+                     * smoothstep(-10.0 * bs, 4.0 * bs, dTopPath)
+                     * topArchMask * outerFeather * mix(0.28, 1.0, hudSafe)
+                     * (0.14 + 0.14 * max(envelopeA, envelopeB))
+                     * (0.65 + 0.35 * billowShade)
+                     * max(0.25, boltPower);
 
     vec3 plasmaLight = vec3(0.0);
     plasmaLight += mix(purpleDeep, purpleHot, clamp(aSheath, 0.0, 1.0)) * energyA;
     plasmaLight += mix(blueDeep, blueHot, clamp(bSheath, 0.0, 1.0)) * energyB;
+    plasmaLight += mix(purpleDeep, purpleHot, clamp(topASheath, 0.0, 1.0)) * topEnergyA;
+    plasmaLight += mix(blueDeep, blueHot, clamp(topBSheath, 0.0, 1.0)) * topEnergyB;
     plasmaLight += mix(purpleHot, arcCore, clamp(forkA * 0.7, 0.0, 1.0)) * forkA * 0.78;
     plasmaLight += mix(blueHot, arcCore, clamp(forkB * 0.7, 0.0, 1.0)) * forkB * 0.74;
-    plasmaLight += arcCore * clamp(aCore * envelopeA + bCore * envelopeB + (forkA + forkB) * 0.25, 0.0, 1.2)
-                   * 0.42 * rimMask * boltPower;
-    plasmaLight += mix(purpleDeep, blueDeep, clamp(0.5 + 0.5 * surgeNoiseB, 0.0, 1.0)) * fuzzyBorderBloom;
+    plasmaLight += arcCore * clamp((aCore * envelopeA + bCore * envelopeB + (forkA + forkB) * 0.25) * rimMask
+                                   + (topACore * envelopeA + topBCore * envelopeB) * topRimMask, 0.0, 1.2)
+                   * 0.42 * boltPower;
+    plasmaLight += mix(purpleDeep, blueDeep, clamp(0.5 + 0.5 * surgeNoiseB, 0.0, 1.0)) * (fuzzyBorderBloom + topBloom);
 
     float coreOverlap = clamp(aCore * bCore * 2.4, 0.0, 1.0) * rimMask * envelopeA * envelopeB * boltPower;
-    plasmaLight += arcCore * coreOverlap * 0.95;
+    float topCoreOverlap = clamp(topACore * topBCore * 2.4, 0.0, 1.0) * topRimMask * envelopeA * envelopeB * boltPower;
+    plasmaLight += arcCore * (coreOverlap + topCoreOverlap) * 0.95;
 
     float plasmaAlpha = clamp(
-        (energyA + energyB) * 0.70 + (forkA + forkB) * 0.52 + fuzzyBorderBloom * 0.68 + cloudBellyGlow * 0.25,
+        (energyA + energyB + topEnergyA + topEnergyB) * 0.70 + (forkA + forkB) * 0.52
+        + (fuzzyBorderBloom + topBloom) * 0.68 + cloudBellyGlow * 0.25,
         0.0, 1.0
     );
 

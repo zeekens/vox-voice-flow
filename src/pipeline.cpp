@@ -606,7 +606,8 @@ void Pipeline::runStage1OpenAi(const QString &audioPath, const QString &apiKey, 
         if (!rule.to.isEmpty() && !hints.contains(rule.to))
             hints.append(rule.to);
     }
-    if (!hints.isEmpty())
+    // gpt-4o-transcribe-diarize rejects the prompt parameter on /v1/audio/transcriptions.
+    if (!hints.isEmpty() && !model.contains(QStringLiteral("diarize"), Qt::CaseInsensitive))
         addField(QStringLiteral("prompt"), hints.join(QStringLiteral(", ")).toUtf8());
 
     const bool isMp3 = audioPath.endsWith(QStringLiteral(".mp3"), Qt::CaseInsensitive);
@@ -1921,23 +1922,31 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
     QStringList allIds;
     QStringList voiceIds;
 
+    auto isUnsupportedForTranscriptions = [](const QString &lower) -> bool {
+        return lower.contains(QStringLiteral("realtime"))
+               || lower.contains(QStringLiteral("live"))
+               || lower.contains(QStringLiteral("tts"))
+               || lower.contains(QStringLiteral("audio-preview"))
+               || lower.startsWith(QStringLiteral("gpt-audio"));
+    };
+
     auto rankOf = [](const QString &id) -> int {
         const QString lower = id.toLower();
-        if (lower == QLatin1String("gpt-4o-transcribe"))
+        if (lower == QLatin1String("gpt-transcribe"))
             return 0;
-        if (lower == QLatin1String("gpt-4o-mini-transcribe"))
+        if (lower == QLatin1String("gpt-4o-transcribe"))
             return 1;
-        if (lower == QLatin1String("gpt-4o-transcribe-diarize"))
+        if (lower == QLatin1String("gpt-4o-mini-transcribe"))
             return 2;
         if (lower == QLatin1String("whisper-1"))
             return 3;
-        if (lower.contains(QStringLiteral("transcribe")))
+        if (lower == QLatin1String("gpt-4o-transcribe-diarize"))
             return 4;
-        if (lower.contains(QStringLiteral("whisper")))
+        if (lower.contains(QStringLiteral("transcribe")))
             return 5;
-        if (lower.contains(QStringLiteral("stt")) || lower.contains(QStringLiteral("asr")))
+        if (lower.contains(QStringLiteral("whisper")))
             return 6;
-        if (lower.contains(QStringLiteral("audio")) && !lower.contains(QStringLiteral("tts")))
+        if (lower.contains(QStringLiteral("stt")) || lower.contains(QStringLiteral("asr")))
             return 7;
         return 100;
     };
@@ -1948,7 +1957,7 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
             continue;
         allIds.append(id);
         const QString lower = id.toLower();
-        if (lower.contains(QStringLiteral("tts")) && !lower.contains(QStringLiteral("transcribe")))
+        if (isUnsupportedForTranscriptions(lower))
             continue;
         if (rankOf(id) < 100)
             voiceIds.append(id);

@@ -40,8 +40,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     m_usage = m_store.loadUsage();
     m_selectedHistoryIndex = m_history.isEmpty() ? -1 : 0;
 
-    m_openaiModels = {QStringLiteral("gpt-4o-mini-transcribe"), QStringLiteral("gpt-4o-transcribe"),
-                      QStringLiteral("gpt-4o-transcribe-diarize"), QStringLiteral("whisper-1")};
+    m_openaiModels = {QStringLiteral("gpt-transcribe"), QStringLiteral("gpt-4o-transcribe"),
+                      QStringLiteral("gpt-4o-mini-transcribe"), QStringLiteral("whisper-1"),
+                      QStringLiteral("gpt-4o-transcribe-diarize")};
     if (!m_config.openaiModel.trimmed().isEmpty() && !m_openaiModels.contains(m_config.openaiModel.trimmed()))
         m_openaiModels.prepend(m_config.openaiModel.trimmed());
 

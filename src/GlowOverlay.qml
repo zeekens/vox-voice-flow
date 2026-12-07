@@ -119,7 +119,7 @@ Item {
         Item {
             id: cloudHud
             anchors.top: parent.top
-            anchors.topMargin: 42
+            anchors.topMargin: 48
             width: parent.width
             height: root.isError ? Math.max(54, errorRow.implicitHeight + 8) : 46
 
