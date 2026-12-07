@@ -40,6 +40,7 @@ private:
 
     QString m_languageFile;
     QString m_catalogDirectory;
+    bool m_useSystemFallback = false;
     // A translation, and the language whose catalog it came from, so a
     // counted string falling back to English takes English plural rules.
     struct Entry {

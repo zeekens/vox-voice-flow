@@ -3,6 +3,9 @@
 #include "agyworker.h"
 #include "pipeline.h"
 #include "store.h"
+#ifdef Q_OS_WIN
+#include "wintray.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -12,10 +15,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QTextStream>
 #include <QThread>
+#include <QTimer>
 #include <QUuid>
 
 #include <cstdio>
@@ -257,6 +262,7 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
 
     ToolPaths tools;
     tools.workerSocketPath = store.workerSocketPath();
+    tools.workerRuntimeDir = store.runtimeDir();
     Pipeline pipeline(tools);
     const QString activeModeName = Store::findMode(config, opts.modeId.isEmpty() ? config.activeModeId : opts.modeId).name;
     Pipeline::setGlowState(store, config, QCoreApplication::applicationFilePath(), QStringLiteral("transcribing"),
@@ -330,13 +336,50 @@ int executeStopAndTranscribe(QCoreApplication &app, const Store &store, const Ap
 bool isCliInvocation(int argc, char *argv[]) {
     if (argc <= 1)
         return false;
-    return QString::fromLocal8Bit(argv[1]) != QLatin1String("open");
+    const QString arg1 = QString::fromLocal8Bit(argv[1]);
+    return arg1 != QLatin1String("open") && arg1 != QLatin1String("--tray");
 }
 
 int runCli(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("vox"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
+
+#ifdef Q_OS_WIN
+    if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--headless-rec")) {
+        const QString wavPath = QString::fromLocal8Bit(argv[2]);
+        Pipeline recPipeline;
+        QLocalServer stopServer;
+        stopServer.setSocketOptions(QLocalServer::UserAccessOption);
+        const QString pipeName = Pipeline::headlessRecStopPipeName(app.applicationPid());
+        QLocalServer::removeServer(pipeName);
+        stopServer.listen(pipeName);
+        QObject::connect(&stopServer, &QLocalServer::newConnection, &app, [&]() {
+            while (QLocalSocket *c = stopServer.nextPendingConnection()) {
+                QObject::connect(c, &QLocalSocket::readyRead, c, [&recPipeline, c]() {
+                    if (c->readAll().contains("stop")) {
+                        recPipeline.stopRecording();
+                        c->disconnectFromServer();
+                    }
+                });
+                QObject::connect(c, &QLocalSocket::disconnected, c, &QObject::deleteLater);
+            }
+        });
+        int exitCode = 0;
+        QObject::connect(&recPipeline, &Pipeline::recordingStopped, &app, [&app](const QString &, int) {
+            app.quit();
+        });
+        QObject::connect(&recPipeline, &Pipeline::recordingFailed, &app, [&](const QString &err) {
+            QTextStream(stderr) << err << "\n";
+            exitCode = 1;
+            app.quit();
+        });
+        QTimer::singleShot(0, &app, [&recPipeline, wavPath]() { recPipeline.startRecording(wavPath); });
+        QTimer::singleShot(180000, &app, [&recPipeline]() { recPipeline.stopRecording(); });
+        app.exec();
+        return exitCode;
+    }
+#endif
 
     const CliOptions opts = parseArgs(app.arguments());
     if (opts.help) {
@@ -397,6 +440,8 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("glowOrbitSpeed"), config.glowOrbitSpeed);
             obj.insert(QStringLiteral("glowFadeMs"), config.glowFadeMs);
             obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
+            obj.insert(QStringLiteral("pttKey"), config.pttKey);
+            obj.insert(QStringLiteral("launchAtStartup"), config.launchAtStartup);
             obj.insert(QStringLiteral("historyCount"), static_cast<int>(hist.size()));
             printJson(obj);
         } else {
@@ -530,6 +575,24 @@ int runCli(int argc, char *argv[]) {
             updated.glowFadeMs = qBound(200, parsed, 2500);
         } else if (key == QLatin1String("auto-paste")) {
             updated.autoPaste = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
+        } else if (key == QLatin1String("ptt-key")) {
+            const QString normalized = val.trimmed().toLower();
+            const QStringList allowed{QStringLiteral("rwin"), QStringLiteral("apps"), QStringLiteral("rctrl"),
+                                      QStringLiteral("ralt"), QStringLiteral("f13"), QStringLiteral("f14"),
+                                      QStringLiteral("f15"), QStringLiteral("f16"), QStringLiteral("f17"),
+                                      QStringLiteral("f18"), QStringLiteral("f19"), QStringLiteral("f20"),
+                                      QStringLiteral("f21"), QStringLiteral("f22"), QStringLiteral("f23"),
+                                      QStringLiteral("f24"), QStringLiteral("none")};
+            if (!allowed.contains(normalized)) {
+                QTextStream(stderr) << "Invalid ptt-key: " << val << "\n";
+                return 1;
+            }
+            updated.pttKey = normalized;
+        } else if (key == QLatin1String("launch-at-startup")) {
+            updated.launchAtStartup = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
+#ifdef Q_OS_WIN
+            WinTray::setLaunchAtStartup(updated.launchAtStartup, QCoreApplication::applicationFilePath());
+#endif
         } else {
             QTextStream(stderr) << "Unknown setting key: " << key << "\n";
             return 1;
@@ -965,6 +1028,7 @@ int runCli(int argc, char *argv[]) {
         }
         ToolPaths tools;
         tools.workerSocketPath = store.workerSocketPath();
+        tools.workerRuntimeDir = store.runtimeDir();
         Pipeline pipeline(tools);
         const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : false;
         PipelineResult captured;
@@ -1024,6 +1088,7 @@ int runCli(int argc, char *argv[]) {
         }
         ToolPaths tools;
         tools.workerSocketPath = store.workerSocketPath();
+        tools.workerRuntimeDir = store.runtimeDir();
         Pipeline pipeline(tools);
         const bool doPaste = opts.hasPasteFlag ? opts.pasteValue : false;
         PipelineResult captured;

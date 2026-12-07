@@ -1,4 +1,8 @@
 #include "backend.h"
+#ifdef Q_OS_WIN
+#include "winhotkeys.h"
+#include "wintray.h"
+#endif
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -21,9 +25,17 @@
 namespace {
 
 ToolPaths resolveBackendTools(const Store &store, ToolPaths tools) {
-    if (tools.workerSocketPath.isEmpty() && tools.agy == QLatin1String("agy"))
+    if (tools.workerSocketPath.isEmpty() && tools.agy == QLatin1String("agy")) {
         tools.workerSocketPath = store.workerSocketPath();
+        tools.workerRuntimeDir = store.runtimeDir();
+    }
     return tools;
+}
+
+bool isVoxGuiExecutable() {
+    return QFileInfo(QCoreApplication::applicationFilePath()).completeBaseName().compare(
+               QLatin1String("vox"), Qt::CaseInsensitive)
+           == 0;
 }
 
 } // namespace
@@ -105,12 +117,14 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         emit elapsedSecondsChanged();
         m_elapsedTimer.start();
         setStatus(true, false, QStringLiteral("recording"), activeModeName());
-        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+        if (isVoxGuiExecutable())
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                    QStringLiteral("listening"), activeModeName());
-        if (m_config.notifyOnEvents && !m_config.borderGlow)
-            m_pipeline.sendNotification(QStringLiteral("Vox"),
-                                        QStringLiteral("Listening (%1)...").arg(activeModeName()), 0);
+        if (m_config.notifyOnEvents && !m_config.borderGlow) {
+            const QString body = QStringLiteral("Listening (%1)...").arg(activeModeName());
+            emit notificationRequested(QStringLiteral("Vox"), body, 0);
+            m_pipeline.sendNotification(QStringLiteral("Vox"), body, 0);
+        }
     });
 
     connect(&m_pipeline, &Pipeline::recordingFailed, this, [this](const QString &error) {
@@ -120,7 +134,7 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         if (!m_activeWavPath.isEmpty())
             QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
-        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        if (isVoxGuiExecutable()) {
             if (m_config.borderGlow) {
                 Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                        QStringLiteral("error"), activeModeName(), error, 4500);
@@ -130,8 +144,10 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
             }
         }
         setStatus(false, false, QStringLiteral("error"), {}, error);
-        if (m_config.notifyOnEvents && !m_config.borderGlow)
+        if (m_config.notifyOnEvents && !m_config.borderGlow) {
+            emit notificationRequested(QStringLiteral("Vox"), error, 6000);
             m_pipeline.sendNotification(QStringLiteral("Vox"), error, 6000);
+        }
     });
 
     connect(&m_pipeline, &Pipeline::recordingStopped, this, [this](const QString &wavPath, int durationMs) {
@@ -139,11 +155,13 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         m_silenceWatchTimer.stop();
         m_waitingForSilence = false;
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
-        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+        if (isVoxGuiExecutable())
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                    QStringLiteral("transcribing"), activeModeName());
-        if (m_config.notifyOnEvents && !m_config.borderGlow)
+        if (m_config.notifyOnEvents && !m_config.borderGlow) {
+            emit notificationRequested(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
             m_pipeline.sendNotification(QStringLiteral("Vox"), QStringLiteral("Transcribing..."), 0);
+        }
         m_lastRunWasPaste = m_config.autoPaste;
         m_pipeline.runAudioPipeline(wavPath, m_config, {}, {}, m_config.autoPaste, durationMs);
     });
@@ -160,21 +178,23 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
 }
 
 Backend::~Backend() {
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                QStringLiteral("hide"));
     }
     if (m_ipcServer.isListening()) {
         m_ipcServer.close();
+#ifndef Q_OS_WIN
         QFile::remove(m_store.socketPath());
+#endif
     }
 }
 
 bool Backend::startIpcServer() {
     const QString sockPath = m_store.socketPath();
-    QDir().mkpath(QFileInfo(sockPath).absolutePath());
+    QDir().mkpath(m_store.runtimeDir());
 
-    QLockFile lock(sockPath + QStringLiteral(".lock"));
+    QLockFile lock(m_store.ipcLockPath());
     lock.setStaleLockTime(5000);
     if (!lock.tryLock(500))
         return false;
@@ -384,7 +404,7 @@ void Backend::cancelOperation() {
         QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
     }
-    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox"))
+    if (isVoxGuiExecutable())
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                QStringLiteral("hide"));
     setStatus(false, false, QStringLiteral("idle"));
@@ -613,7 +633,7 @@ void Backend::setBorderGlow(bool enabled) {
             m_glowPreviewActive = false;
             emit glowPreviewChanged();
         }
-        if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+        if (isVoxGuiExecutable()) {
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                    QStringLiteral("hide"));
         }
@@ -627,7 +647,7 @@ void Backend::setGlowIntensity(double intensity) {
         return;
     m_config.glowIntensity = clamped;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -640,7 +660,7 @@ void Backend::setGlowInset(double inset) {
         return;
     m_config.glowInset = clamped;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -653,7 +673,7 @@ void Backend::setGlowCornerRadius(double radius) {
         return;
     m_config.glowCornerRadius = clamped;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -666,7 +686,7 @@ void Backend::setGlowBorderScale(double scale) {
         return;
     m_config.glowBorderScale = clamped;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -679,7 +699,7 @@ void Backend::setGlowOrbitSpeed(double speed) {
         return;
     m_config.glowOrbitSpeed = clamped;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -692,7 +712,7 @@ void Backend::setGlowFadeMs(int fadeMs) {
         return;
     m_config.glowFadeMs = clamped;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -708,7 +728,7 @@ void Backend::resetGlowDefaults() {
     m_config.glowOrbitSpeed = defaults.glowOrbitSpeed;
     m_config.glowFadeMs = defaults.glowFadeMs;
     persistConfig();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -720,7 +740,7 @@ void Backend::setGlowPreviewActive(bool active) {
         return;
     m_glowPreviewActive = active;
     emit glowPreviewChanged();
-    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName() != QLatin1String("vox"))
+    if (!isVoxGuiExecutable())
         return;
     if (active) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
@@ -739,7 +759,7 @@ void Backend::setGlowPreviewPhase(const QString &phase) {
         return;
     m_glowPreviewPhase = phase;
     emit glowPreviewChanged();
-    if (m_glowPreviewActive && QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox")) {
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
         Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                m_glowPreviewPhase, activeModeName(), {}, 0, true);
     }
@@ -747,8 +767,7 @@ void Backend::setGlowPreviewPhase(const QString &phase) {
 
 void Backend::pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
                                   double borderScale, double orbitSpeed, int fadeMs) {
-    if (!m_glowPreviewActive
-        || QFileInfo(QCoreApplication::applicationFilePath()).fileName() != QLatin1String("vox"))
+    if (!m_glowPreviewActive || !isVoxGuiExecutable())
         return;
     AppConfig live = m_config;
     live.glowIntensity = qBound(0.10, intensity, 1.00);
@@ -1059,7 +1078,7 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
         m_activeWavPath.clear();
     }
 
-    const bool isGuiBin = QFileInfo(QCoreApplication::applicationFilePath()).fileName() == QLatin1String("vox");
+    const bool isGuiBin = isVoxGuiExecutable();
 
     if (result.ok) {
         HistoryEntry entry;
@@ -1099,8 +1118,11 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
                                        QStringLiteral("hide"));
             }
         }
-        if (m_lastRunWasPaste && m_config.notifyOnEvents && !m_config.borderGlow)
-            m_pipeline.sendNotification(QStringLiteral("Vox"), Pipeline::compactPreview(result.finalText, 90), 3000);
+        if (m_lastRunWasPaste && m_config.notifyOnEvents && !m_config.borderGlow) {
+            const QString preview = Pipeline::compactPreview(result.finalText, 90);
+            emit notificationRequested(QStringLiteral("Vox"), preview, 3000);
+            m_pipeline.sendNotification(QStringLiteral("Vox"), preview, 3000);
+        }
     } else {
         setStatus(false, false, QStringLiteral("error"), {}, result.error);
         if (isGuiBin) {
@@ -1112,8 +1134,10 @@ void Backend::handlePipelineFinished(const PipelineResult &result) {
                                        QStringLiteral("hide"));
             }
         }
-        if (m_config.notifyOnEvents && !m_config.borderGlow)
+        if (m_config.notifyOnEvents && !m_config.borderGlow) {
+            emit notificationRequested(QStringLiteral("Vox"), result.error, 6000);
             m_pipeline.sendNotification(QStringLiteral("Vox"), result.error, 6000);
+        }
     }
     m_lastRunWasPaste = false;
 }
@@ -1157,4 +1181,41 @@ void Backend::handleIpcCommand(const QString &command) {
     } else if (command == QLatin1String("open")) {
         emit raiseRequested();
     }
+}
+
+QString Backend::shortcutHint() const {
+#ifdef Q_OS_WIN
+    const QString ptt = WinHotkeys::displayLabelForKey(m_config.pttKey);
+    if (m_config.pttKey == QLatin1String("none"))
+        return QStringLiteral("Ctrl+Alt+Space");
+    return QStringLiteral("%1 (hold) / Ctrl+Alt+Space").arg(ptt);
+#else
+    return QStringLiteral("Right Cmd / Right Option / Alt+Space");
+#endif
+}
+
+void Backend::setPttKey(const QString &key) {
+    const QString cleaned = key.trimmed().toLower();
+    const QStringList allowed{QStringLiteral("rwin"), QStringLiteral("apps"), QStringLiteral("rctrl"),
+                              QStringLiteral("ralt"), QStringLiteral("f13"), QStringLiteral("f14"),
+                              QStringLiteral("f15"), QStringLiteral("f16"), QStringLiteral("f17"),
+                              QStringLiteral("f18"), QStringLiteral("f19"), QStringLiteral("f20"),
+                              QStringLiteral("f21"), QStringLiteral("f22"), QStringLiteral("f23"),
+                              QStringLiteral("f24"), QStringLiteral("none")};
+    if (!allowed.contains(cleaned) || m_config.pttKey == cleaned)
+        return;
+    m_config.pttKey = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setLaunchAtStartup(bool enabled) {
+    if (m_config.launchAtStartup == enabled)
+        return;
+    m_config.launchAtStartup = enabled;
+#ifdef Q_OS_WIN
+    WinTray::setLaunchAtStartup(enabled, QCoreApplication::applicationFilePath());
+#endif
+    persistConfig();
+    emit configChanged();
 }

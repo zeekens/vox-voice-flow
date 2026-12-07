@@ -1,5 +1,6 @@
 #include "store.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <algorithm>
@@ -14,7 +15,12 @@
 #include <QStandardPaths>
 #include <QUuid>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <wincrypt.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace {
 
@@ -26,10 +32,19 @@ QString resolveConfigDir(const QString &overrideDir) {
     const QString env = qEnvironmentVariable("VOX_CONFIG_DIR");
     if (!env.isEmpty())
         return env;
+#ifdef Q_OS_WIN
+    QString base = qEnvironmentVariable("APPDATA");
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    if (base.isEmpty())
+        base = QDir::homePath() + QStringLiteral("/AppData/Roaming");
+    return base + QStringLiteral("/vox");
+#else
     QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     if (base.isEmpty())
         base = QDir::homePath() + QStringLiteral("/.config");
     return base + QStringLiteral("/vox");
+#endif
 }
 
 QString resolveDataDir(const QString &overrideDir) {
@@ -38,10 +53,19 @@ QString resolveDataDir(const QString &overrideDir) {
     const QString env = qEnvironmentVariable("VOX_DATA_DIR");
     if (!env.isEmpty())
         return env;
+#ifdef Q_OS_WIN
+    QString base = qEnvironmentVariable("LOCALAPPDATA");
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (base.isEmpty())
+        base = QDir::homePath() + QStringLiteral("/AppData/Local");
+    return base + QStringLiteral("/vox");
+#else
     QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (base.isEmpty())
         base = QDir::homePath() + QStringLiteral("/.local/share");
     return base + QStringLiteral("/vox");
+#endif
 }
 
 QString resolveRuntimeDir(const QString &overrideDir) {
@@ -50,6 +74,15 @@ QString resolveRuntimeDir(const QString &overrideDir) {
     const QString env = qEnvironmentVariable("VOX_RUNTIME_DIR");
     if (!env.isEmpty())
         return env;
+#ifdef Q_OS_WIN
+    QString user = qEnvironmentVariable("USERNAME").trimmed();
+    user.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]")), QStringLiteral("_"));
+    if (user.isEmpty())
+        user = QStringLiteral("user");
+    const QString base = QDir::tempPath() + QStringLiteral("/vox-") + user;
+    QDir().mkpath(base);
+    return base;
+#else
     QString base = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (base.isEmpty()) {
         base = QDir::tempPath() + QStringLiteral("/vox-") + QString::number(::getuid());
@@ -57,7 +90,51 @@ QString resolveRuntimeDir(const QString &overrideDir) {
         QFile::setPermissions(base, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     }
     return base;
+#endif
 }
+
+#ifdef Q_OS_WIN
+QString runtimePipeSuffix(const QString &runtimeDir) {
+    const QByteArray normalized = QDir::cleanPath(runtimeDir).toLower().toUtf8();
+    return QString::fromLatin1(QCryptographicHash::hash(normalized, QCryptographicHash::Sha256).toHex().left(8));
+}
+
+QString protectSecret(const QString &plain) {
+    const QString trimmed = plain.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    if (trimmed.startsWith(QLatin1String("dpapi:")))
+        return trimmed;
+    const QByteArray utf8 = trimmed.toUtf8();
+    DATA_BLOB inBlob{static_cast<DWORD>(utf8.size()), reinterpret_cast<BYTE *>(const_cast<char *>(utf8.data()))};
+    DATA_BLOB outBlob{};
+    if (!CryptProtectData(&inBlob, L"VoxApiKey", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob))
+        return trimmed;
+    const QByteArray cipher(reinterpret_cast<const char *>(outBlob.pbData), static_cast<qsizetype>(outBlob.cbData));
+    LocalFree(outBlob.pbData);
+    return QStringLiteral("dpapi:") + QString::fromLatin1(cipher.toBase64());
+}
+
+QString unprotectSecret(const QString &stored) {
+    const QString trimmed = stored.trimmed();
+    if (!trimmed.startsWith(QLatin1String("dpapi:")))
+        return trimmed;
+    const QByteArray cipher = QByteArray::fromBase64(trimmed.mid(6).toLatin1());
+    if (cipher.isEmpty())
+        return {};
+    DATA_BLOB inBlob{static_cast<DWORD>(cipher.size()), reinterpret_cast<BYTE *>(const_cast<char *>(cipher.data()))};
+    DATA_BLOB outBlob{};
+    if (!CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob))
+        return {};
+    const QString plain = QString::fromUtf8(reinterpret_cast<const char *>(outBlob.pbData),
+                                            static_cast<qsizetype>(outBlob.cbData)).trimmed();
+    LocalFree(outBlob.pbData);
+    return plain;
+}
+#else
+QString protectSecret(const QString &plain) { return plain.trimmed(); }
+QString unprotectSecret(const QString &stored) { return stored.trimmed(); }
+#endif
 
 QString sanitizeBackend(const QString &value, const QStringList &allowed, const QString &fallback) {
     return allowed.contains(value) ? value : fallback;
@@ -69,6 +146,30 @@ Store::Store(const QString &configDir, const QString &dataDir, const QString &ru
     : m_configDir(resolveConfigDir(configDir)),
       m_dataDir(resolveDataDir(dataDir)),
       m_runtimeDir(resolveRuntimeDir(runtimeDir)) {}
+
+QString Store::socketPath() const {
+#ifdef Q_OS_WIN
+    return QStringLiteral("vox-ipc-") + runtimePipeSuffix(m_runtimeDir);
+#else
+    return m_runtimeDir + QStringLiteral("/vox.sock");
+#endif
+}
+
+QString Store::workerSocketPath() const {
+#ifdef Q_OS_WIN
+    return QStringLiteral("vox-agy-") + runtimePipeSuffix(m_runtimeDir);
+#else
+    return m_runtimeDir + QStringLiteral("/vox-agy.sock");
+#endif
+}
+
+QString Store::glowSocketPath() const {
+#ifdef Q_OS_WIN
+    return QStringLiteral("vox-glow-") + runtimePipeSuffix(m_runtimeDir);
+#else
+    return m_runtimeDir + QStringLiteral("/vox-glow.sock");
+#endif
+}
 
 QList<Mode> Store::defaultModes() {
     return {
@@ -170,7 +271,7 @@ AppConfig Store::loadConfig() const {
     if (obj.contains(QStringLiteral("codexModel")))
         config.codexModel = obj.value(QStringLiteral("codexModel")).toString().trimmed();
     if (obj.contains(QStringLiteral("openaiApiKey")))
-        config.openaiApiKey = obj.value(QStringLiteral("openaiApiKey")).toString().trimmed();
+        config.openaiApiKey = unprotectSecret(obj.value(QStringLiteral("openaiApiKey")).toString());
     if (obj.contains(QStringLiteral("openaiModel"))) {
         const QString m = obj.value(QStringLiteral("openaiModel")).toString().trimmed();
         if (!m.isEmpty())
@@ -182,7 +283,7 @@ AppConfig Store::loadConfig() const {
             config.openaiBaseUrl = u;
     }
     if (obj.contains(QStringLiteral("geminiApiKey")))
-        config.geminiApiKey = obj.value(QStringLiteral("geminiApiKey")).toString().trimmed();
+        config.geminiApiKey = unprotectSecret(obj.value(QStringLiteral("geminiApiKey")).toString());
     if (obj.contains(QStringLiteral("geminiModel"))) {
         const QString m = obj.value(QStringLiteral("geminiModel")).toString().trimmed();
         if (!m.isEmpty())
@@ -214,6 +315,18 @@ AppConfig Store::loadConfig() const {
         config.glowOrbitSpeed = qBound(0.05, obj.value(QStringLiteral("glowOrbitSpeed")).toDouble(0.30), 1.50);
     if (obj.contains(QStringLiteral("glowFadeMs")))
         config.glowFadeMs = qBound(200, obj.value(QStringLiteral("glowFadeMs")).toInt(1000), 2500);
+    if (obj.contains(QStringLiteral("pttKey"))) {
+        config.pttKey = sanitizeBackend(
+            obj.value(QStringLiteral("pttKey")).toString(config.pttKey).trimmed().toLower(),
+            {QStringLiteral("rwin"), QStringLiteral("apps"), QStringLiteral("rctrl"), QStringLiteral("ralt"),
+             QStringLiteral("f13"), QStringLiteral("f14"), QStringLiteral("f15"), QStringLiteral("f16"),
+             QStringLiteral("f17"), QStringLiteral("f18"), QStringLiteral("f19"), QStringLiteral("f20"),
+             QStringLiteral("f21"), QStringLiteral("f22"), QStringLiteral("f23"), QStringLiteral("f24"),
+             QStringLiteral("none")},
+            QStringLiteral("rwin"));
+    }
+    if (obj.contains(QStringLiteral("launchAtStartup")))
+        config.launchAtStartup = obj.value(QStringLiteral("launchAtStartup")).toBool(false);
 
     if (obj.value(QStringLiteral("modes")).isArray()) {
         QList<Mode> loadedModes;
@@ -268,10 +381,10 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("postProcessBackend"), config.postProcessBackend);
     obj.insert(QStringLiteral("agyModel"), config.agyModel);
     obj.insert(QStringLiteral("codexModel"), config.codexModel);
-    obj.insert(QStringLiteral("openaiApiKey"), config.openaiApiKey);
+    obj.insert(QStringLiteral("openaiApiKey"), protectSecret(config.openaiApiKey));
     obj.insert(QStringLiteral("openaiModel"), config.openaiModel);
     obj.insert(QStringLiteral("openaiBaseUrl"), config.openaiBaseUrl);
-    obj.insert(QStringLiteral("geminiApiKey"), config.geminiApiKey);
+    obj.insert(QStringLiteral("geminiApiKey"), protectSecret(config.geminiApiKey));
     obj.insert(QStringLiteral("geminiModel"), config.geminiModel);
     obj.insert(QStringLiteral("customSttCommand"), config.customSttCommand);
     obj.insert(QStringLiteral("language"), config.language);
@@ -285,6 +398,8 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("glowBorderScale"), qBound(0.30, config.glowBorderScale, 1.30));
     obj.insert(QStringLiteral("glowOrbitSpeed"), qBound(0.05, config.glowOrbitSpeed, 1.50));
     obj.insert(QStringLiteral("glowFadeMs"), qBound(200, config.glowFadeMs, 2500));
+    obj.insert(QStringLiteral("pttKey"), config.pttKey);
+    obj.insert(QStringLiteral("launchAtStartup"), config.launchAtStartup);
 
     QJsonArray modesArray;
     for (const Mode &mode : config.modes) {
@@ -589,8 +704,10 @@ bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString
             *error = QStringLiteral("Failed to create directory: ") + info.absolutePath();
         return false;
     }
+#ifndef Q_OS_WIN
     if (ownerOnly)
         QFile::setPermissions(info.absolutePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+#endif
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly)) {
@@ -598,8 +715,10 @@ bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString
             *error = file.errorString();
         return false;
     }
+#ifndef Q_OS_WIN
     if (ownerOnly)
         file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+#endif
     if (file.write(data) != data.size()) {
         file.cancelWriting();
         if (error)
@@ -611,7 +730,11 @@ bool Store::writeJsonAtomic(const QString &path, const QByteArray &data, QString
             *error = file.errorString();
         return false;
     }
+#ifndef Q_OS_WIN
     if (ownerOnly)
         QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+#else
+    Q_UNUSED(ownerOnly);
+#endif
     return true;
 }

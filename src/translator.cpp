@@ -13,7 +13,8 @@
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
-      m_catalogDirectory(catalogDirectory) {
+      m_catalogDirectory(catalogDirectory),
+      m_useSystemFallback(languageFile.isEmpty()) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -122,14 +123,26 @@ void Translator::reload() {
     // first pick creates it, and maybe its directory; watch the nearest
     // existing directory too and re-arm every time.
     QString directory = QFileInfo(m_languageFile).absolutePath();
-    while (!QFileInfo::exists(directory) && directory != "/")
-        directory = QFileInfo(directory).absolutePath();
-    m_watcher.addPath(directory);
+    while (!QFileInfo::exists(directory)) {
+        const QString parent = QFileInfo(directory).absolutePath();
+        if (parent == directory)
+            break;
+        directory = parent;
+    }
+    if (QFileInfo::exists(directory))
+        m_watcher.addPath(directory);
     if (QFileInfo::exists(m_languageFile))
         m_watcher.addPath(m_languageFile);
 
     // Catalogs are compiled in, so only a different language needs a reload.
-    const QString language = readLanguage(m_languageFile);
+    QString language = readLanguage(m_languageFile);
+#ifdef Q_OS_WIN
+    if (m_useSystemFallback && !QFileInfo::exists(m_languageFile)) {
+        const QString sys = QLocale::system().bcp47Name();
+        if (!sys.isEmpty())
+            language = sys;
+    }
+#endif
     if (language == this->language())
         return;
 

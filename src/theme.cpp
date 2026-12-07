@@ -1,14 +1,21 @@
 // Theme watching follows Omacut (MIT, David Heinemeier Hansson).
 #include "theme.h"
 
+#include <QAbstractNativeEventFilter>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QOperatingSystemVersion>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <cmath>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -41,16 +48,96 @@ double luminance(const QColor &c) {
     return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
 }
 
+#ifdef Q_OS_WIN
+bool readRegistryDword(HKEY root, const wchar_t *subkey, const wchar_t *valueName, DWORD *outVal) {
+    DWORD val = 0;
+    DWORD size = sizeof(val);
+    const LSTATUS st = RegGetValueW(root, subkey, valueName, RRF_RT_REG_DWORD, nullptr, &val, &size);
+    if (st == ERROR_SUCCESS) {
+        *outVal = val;
+        return true;
+    }
+    return false;
+}
+
+Theme::Palette readWindowsThemePalette() {
+    Theme::Palette palette;
+    DWORD appsLight = 0;
+    const bool hasLight = readRegistryDword(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", &appsLight);
+    palette.light = hasLight && appsLight != 0;
+
+    QColor accent = QColor("#FFD60A");
+    DWORD abgr = 0;
+    if (readRegistryDword(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", &abgr)) {
+        const QColor candidate(static_cast<int>(abgr & 0xFF),
+                               static_cast<int>((abgr >> 8) & 0xFF),
+                               static_cast<int>((abgr >> 16) & 0xFF));
+        if (candidate.isValid())
+            accent = candidate;
+    }
+
+    if (palette.light) {
+        palette.colors = {
+            {"accent", accent},          {"background", QColor("#f3f3f7")}, {"foreground", QColor("#18181b")},
+            {"selection", QColor("#d9d9e3")}, {"muted", QColor("#646473")}, {"red", QColor("#e11d48")},
+            {"green", QColor("#16a34a")}, {"yellow", QColor("#ca8a04")},    {"orange", QColor("#ea580c")},
+            {"blue", QColor("#2563eb")},  {"magenta", QColor("#9333ea")},   {"cyan", QColor("#0891b2")},
+        };
+    } else {
+        palette.colors = fallbackColors();
+        palette.colors.insert("accent", accent);
+    }
+    return palette;
+}
+#endif
+
 } // namespace
+
+#ifdef Q_OS_WIN
+class Theme::NativeEventFilter final : public QAbstractNativeEventFilter {
+public:
+    explicit NativeEventFilter(QTimer *debounce) : m_debounce(debounce) {}
+
+    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *) override {
+        if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG")
+            return false;
+        const auto *msg = static_cast<const MSG *>(message);
+        if (msg && (msg->message == WM_SETTINGCHANGE || msg->message == WM_DWMCOLORIZATIONCOLORCHANGED))
+            m_debounce->start();
+        return false;
+    }
+
+private:
+    QTimer *m_debounce = nullptr;
+};
+#endif
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+#ifdef Q_OS_WIN
+    m_useWindowsTheme = directory.isEmpty();
+#endif
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
+
+#ifdef Q_OS_WIN
+    if (m_useWindowsTheme) {
+        m_radius = (QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows11) ? 8 : 0;
+        if (auto *app = QCoreApplication::instance()) {
+            m_nativeFilter = new NativeEventFilter(&m_debounce);
+            app->installNativeEventFilter(m_nativeFilter);
+        }
+        reload();
+        return;
+    }
+#endif
 
     // Corners follow Hyprland's effective rounding, which themes and personal
     // overrides can both set, so ask hyprctl rather than reading its config.
@@ -109,6 +196,14 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
 }
 
 Theme::~Theme() {
+#ifdef Q_OS_WIN
+    if (m_nativeFilter) {
+        if (auto *app = QCoreApplication::instance())
+            app->removeNativeEventFilter(m_nativeFilter);
+        delete m_nativeFilter;
+        m_nativeFilter = nullptr;
+    }
+#endif
     // Nothing reconnects or asks again while the members go.
     m_events.disconnect();
     m_roundingProcess.disconnect();
@@ -187,6 +282,19 @@ QColor Theme::accentForeground() const {
 }
 
 void Theme::reload() {
+#ifdef Q_OS_WIN
+    if (m_useWindowsTheme) {
+        const Palette palette = readWindowsThemePalette();
+        const int nextRadius = (QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows11) ? 8 : 0;
+        if (palette.colors != m_colors || palette.light != m_light || nextRadius != m_radius) {
+            m_colors = palette.colors;
+            m_light = palette.light;
+            m_radius = nextRadius;
+            emit changed();
+        }
+        return;
+    }
+#endif
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
         m_watcher.removePaths(paths);
@@ -195,8 +303,12 @@ void Theme::reload() {
     // re-arm after every change. Watching the nearest existing ancestor means
     // installing Omarchy later works without restarting the app.
     QString ancestor = m_directory;
-    while (!QFileInfo::exists(ancestor) && ancestor != "/")
-        ancestor = QFileInfo(ancestor).absolutePath();
+    while (!QFileInfo::exists(ancestor)) {
+        const QString parent = QFileInfo(ancestor).absolutePath();
+        if (parent == ancestor)
+            break;
+        ancestor = parent;
+    }
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
                            m_directory + "/theme", m_directory + "/theme/colors.toml"};
     candidates.removeDuplicates();

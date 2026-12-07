@@ -1,6 +1,15 @@
-// vox — Omarchy dictation desktop app and CLI powered by agy and codex.
+// vox — dictation desktop app and CLI powered by agy, codex, OpenAI, and Gemini.
 
+#include <QtGlobal>
+#ifdef Q_OS_WIN
+#include <QApplication>
+#include <windows.h>
+#include "winhotkeys.h"
+#include "wintray.h"
+#else
 #include <QGuiApplication>
+#endif
+#include <QCloseEvent>
 #include <QIcon>
 #include <QKeySequence>
 #include <QLocalSocket>
@@ -25,7 +34,20 @@ int main(int argc, char *argv[]) {
     if (isCliInvocation(argc, argv))
         return runCli(argc, argv);
 
+#ifdef Q_OS_WIN
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    if (shot.isEmpty()) {
+        DWORD pids[2]{};
+        if (GetConsoleProcessList(pids, 2) == 1) {
+            if (HWND consoleWin = GetConsoleWindow())
+                ShowWindow(consoleWin, SW_HIDE);
+        }
+    }
+    QApplication app(argc, argv);
+#else
     QGuiApplication app(argc, argv);
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+#endif
     app.setApplicationName(QStringLiteral("vox"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
 
@@ -46,7 +68,6 @@ int main(int argc, char *argv[]) {
     Backend backend;
     backend.setHoldEventLoop(true);
 
-    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
     if (shot.isEmpty() && !backend.startIpcServer()) {
         QLocalSocket sock;
         sock.connectToServer(Store().socketPath());
@@ -59,6 +80,12 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    bool startInTray = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QLatin1String("--tray"))
+            startInTray = true;
+    }
+
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
@@ -68,13 +95,49 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    QObject::connect(&backend, &Backend::raiseRequested, &app, [&engine]() {
-        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-            window->show();
-            window->raise();
-            window->requestActivate();
+    auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    if (mainWindow && startInTray && shot.isEmpty())
+        mainWindow->hide();
+
+    QObject::connect(&backend, &Backend::raiseRequested, &app, [mainWindow]() {
+        if (mainWindow) {
+            mainWindow->show();
+            mainWindow->raise();
+            mainWindow->requestActivate();
         }
     });
+
+#ifdef Q_OS_WIN
+    WinHotkeys hotkeys;
+    WinTray *tray = nullptr;
+    if (shot.isEmpty()) {
+        hotkeys.install(backend.pttKey());
+        QObject::connect(&backend, &Backend::configChanged, &hotkeys, [&hotkeys, &backend]() {
+            hotkeys.setPttKey(backend.pttKey());
+        });
+        QObject::connect(&hotkeys, &WinHotkeys::pttPressed, &backend, [&backend]() {
+            backend.handleHotkeyCommand(QStringLiteral("start"));
+        });
+        QObject::connect(&hotkeys, &WinHotkeys::pttReleased, &backend, [&backend]() {
+            backend.handleHotkeyCommand(QStringLiteral("stop"));
+        });
+        QObject::connect(&hotkeys, &WinHotkeys::toggleRequested, &backend, &Backend::toggleRecording);
+        QObject::connect(&hotkeys, &WinHotkeys::openWindowRequested, &backend, &Backend::raiseRequested);
+
+        if (WinTray::isSystemTrayAvailable()) {
+            app.setQuitOnLastWindowClosed(false);
+            tray = new WinTray(&backend, &app);
+            tray->show();
+            QObject::connect(tray, &WinTray::openRequested, &backend, &Backend::raiseRequested);
+            QObject::connect(tray, &WinTray::toggleDictationRequested, &backend, &Backend::toggleRecording);
+            QObject::connect(tray, &WinTray::quitRequested, &app, &QCoreApplication::quit);
+            QObject::connect(&backend, &Backend::notificationRequested, tray, &WinTray::showNotification);
+            if (mainWindow) {
+                mainWindow->setProperty("minimizeToTrayOnClose", true);
+            }
+        }
+    }
+#endif
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

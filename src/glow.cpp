@@ -4,6 +4,7 @@
 #include "store.h"
 #include "translator.h"
 
+#include <QCursor>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -19,12 +20,17 @@
 #include <QQuickItem>
 #include <QQuickView>
 #include <QQuickWindow>
+#include <QScreen>
 #include <QSGRendererInterface>
 #include <QSurfaceFormat>
 #include <QTimer>
 #include <QUrl>
 
 #include <memory>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 #ifdef VOX_HAS_LAYERSHELL
 #include <LayerShellQt/window.h>
@@ -120,14 +126,18 @@ void GlowController::notifyFadeOutFinished() {
 }
 
 int runGlowOverlay(int argc, char *argv[]) {
+#ifndef Q_OS_WIN
     if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
         && qEnvironmentVariableIsEmpty("DISPLAY")
         && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         return 0;
+#endif
 
     const qint64 bootStartMs = QDateTime::currentMSecsSinceEpoch();
 
+#ifndef Q_OS_WIN
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+#endif
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("vox-glow"));
     app.setQuitOnLastWindowClosed(false);
@@ -188,8 +198,8 @@ int runGlowOverlay(int argc, char *argv[]) {
     QLocalServer server;
 
     if (!screenshotMode) {
-        QDir().mkpath(QFileInfo(sockPath).absolutePath());
-        QLockFile sockLock(sockPath + QStringLiteral(".lock"));
+        QDir().mkpath(store.runtimeDir());
+        QLockFile sockLock(store.glowLockPath());
         sockLock.setStaleLockTime(5000);
         if (!sockLock.tryLock(500))
             return 1;
@@ -224,7 +234,7 @@ int runGlowOverlay(int argc, char *argv[]) {
         if (!server.listen(sockPath))
             return 1;
 
-        const QString desiredPath = sockPath + QStringLiteral(".desired");
+        const QString desiredPath = store.glowDesiredPath();
         QFile desiredFile(desiredPath);
         if (desiredFile.open(QIODevice::ReadOnly)) {
             const QJsonDocument dDoc = QJsonDocument::fromJson(desiredFile.readAll());
@@ -244,6 +254,7 @@ int runGlowOverlay(int argc, char *argv[]) {
     GlowController controller(initialPhase, modeName, message, glowIntensity, glowInset, glowCornerRadius,
                               glowBorderScale, glowOrbitSpeed, glowFadeMs);
 
+#ifndef Q_OS_WIN
     QSurfaceFormat fmt;
     fmt.setAlphaBufferSize(8);
     fmt.setRenderableType(QSurfaceFormat::OpenGL);
@@ -251,9 +262,17 @@ int runGlowOverlay(int argc, char *argv[]) {
 
     QQuickView view;
     view.setFormat(fmt);
+#else
+    QQuickView view;
+#endif
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setColor(Qt::transparent);
+#ifdef Q_OS_WIN
+    view.setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool
+                  | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+#else
     view.setFlags(Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+#endif
     view.setPersistentSceneGraph(false);
     view.setPersistentGraphics(false);
     QObject::connect(&translator, &Translator::changed, view.engine(), &QQmlEngine::retranslate);
@@ -310,11 +329,36 @@ int runGlowOverlay(int argc, char *argv[]) {
                          [rootObj, stormItem]() { stormItem->setSize(rootObj->size()); });
     }
 
+    auto showOverlayWindow = [&]() {
+#ifdef Q_OS_WIN
+        if (!screenshotMode) {
+            QScreen *scr = QGuiApplication::screenAt(QCursor::pos());
+            if (!scr)
+                scr = QGuiApplication::primaryScreen();
+            if (scr)
+                view.setGeometry(scr->geometry());
+        }
+#endif
+        if (!view.isVisible())
+            view.show();
+#ifdef Q_OS_WIN
+        if (!screenshotMode) {
+            if (HWND hwnd = reinterpret_cast<HWND>(view.winId())) {
+                const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
+                                  ex | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+#endif
+    };
+
     if (screenshotMode)
         view.resize(1280, 720);
 
     if (screenshotMode || initialPhase != QLatin1String("hidden"))
-        view.show();
+        showOverlayWindow();
 
     QTimer idleExitTimer;
     idleExitTimer.setSingleShot(true);
@@ -394,7 +438,7 @@ int runGlowOverlay(int argc, char *argv[]) {
             controller.setMessage(msg);
             controller.setPhase(cmd);
             if (!view.isVisible())
-                view.show();
+                showOverlayWindow();
             if (preview) {
                 autoHideTimer.stop();
             } else if (!screenshotMode) {
@@ -412,7 +456,7 @@ int runGlowOverlay(int argc, char *argv[]) {
             controller.setMessage({});
             controller.setPhase(cmd);
             if (!view.isVisible())
-                view.show();
+                showOverlayWindow();
         }
     };
 
@@ -498,7 +542,9 @@ int runGlowOverlay(int argc, char *argv[]) {
     const int rc = app.exec();
     if (!screenshotMode && server.isListening()) {
         server.close();
+#ifndef Q_OS_WIN
         QFile::remove(sockPath);
+#endif
     }
     return rc;
 }

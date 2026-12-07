@@ -1,9 +1,16 @@
 #pragma once
 
+#include <QtGlobal>
+#ifdef Q_OS_WIN
+#include <QQuickItem>
+using StormItemBase = QQuickItem;
+#else
 #include <QQuickFramebufferObject>
+using StormItemBase = QQuickFramebufferObject;
+#endif
 
 // GPU-rendered fullscreen storm border and integrated cumulonimbus cloud overlay.
-class StormItem : public QQuickFramebufferObject {
+class StormItem : public StormItemBase {
     Q_OBJECT
     Q_PROPERTY(float elapsedTime READ elapsedTime WRITE setElapsedTime NOTIFY elapsedTimeChanged)
     Q_PROPERTY(float phaseMix READ phaseMix WRITE setPhaseMix NOTIFY phaseMixChanged)
@@ -22,7 +29,9 @@ class StormItem : public QQuickFramebufferObject {
 public:
     explicit StormItem(QQuickItem *parent = nullptr);
 
+#ifndef Q_OS_WIN
     Renderer *createRenderer() const override;
+#endif
 
     float elapsedTime() const { return m_elapsedTime; }
     void setElapsedTime(float elapsedTime);

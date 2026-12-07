@@ -78,6 +78,8 @@ struct AppConfig {
     double glowBorderScale = 0.60;
     double glowOrbitSpeed = 0.30;
     int glowFadeMs = 1000;
+    QString pttKey = QStringLiteral("rwin");
+    bool launchAtStartup = false;
     QList<Mode> modes;
     QStringList vocabularyTerms;
     QList<ReplacementRule> replacements;
@@ -94,9 +96,13 @@ public:
     QString configPath() const { return m_configDir + QStringLiteral("/config.json"); }
     QString historyPath() const { return m_dataDir + QStringLiteral("/history.json"); }
     QString usagePath() const { return m_dataDir + QStringLiteral("/usage.json"); }
-    QString socketPath() const { return m_runtimeDir + QStringLiteral("/vox.sock"); }
-    QString workerSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-agy.sock"); }
-    QString glowSocketPath() const { return m_runtimeDir + QStringLiteral("/vox-glow.sock"); }
+    QString socketPath() const;
+    QString workerSocketPath() const;
+    QString glowSocketPath() const;
+    QString ipcLockPath() const { return m_runtimeDir + QStringLiteral("/vox-ipc.lock"); }
+    QString workerLockPath() const { return m_runtimeDir + QStringLiteral("/vox-agy.lock"); }
+    QString glowLockPath() const { return m_runtimeDir + QStringLiteral("/vox-glow.lock"); }
+    QString glowDesiredPath() const { return m_runtimeDir + QStringLiteral("/vox-glow.desired"); }
     QString recordingStatePath() const { return m_runtimeDir + QStringLiteral("/vox-recording.json"); }
 
     AppConfig loadConfig() const;

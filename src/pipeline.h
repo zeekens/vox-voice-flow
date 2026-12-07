@@ -14,6 +14,12 @@
 #include <functional>
 #include <memory>
 
+#ifdef Q_OS_WIN
+#include <QAudioSource>
+#include <QFile>
+#include <QIODevice>
+#endif
+
 struct ToolPaths {
     QString pwRecord = QStringLiteral("pw-record");
     QString ffmpeg = QStringLiteral("ffmpeg");
@@ -24,6 +30,7 @@ struct ToolPaths {
     QString hyprctl = QStringLiteral("hyprctl");
     QString notifySend = QStringLiteral("notify-send");
     QString workerSocketPath;
+    QString workerRuntimeDir;
     QString geminiBaseUrl;
     bool forceHyprlandPaste = false;
 };
@@ -98,6 +105,10 @@ public:
     static double wavTailRms(const QString &wavPath, int windowMs);
     static double wavPeakWindowRms(const QString &wavPath, int windowMs = 100);
     static bool isLikelyHardwareHoldTimeout(qint64 elapsedMs, const QString &wavPath);
+    static bool isTerminalWindowClass(const QString &className, const QString &exeName = {});
+    static void configureSubprocess(QProcess *proc, QString &program, QStringList &args);
+    static bool startDetachedHidden(const QString &program, const QStringList &args, qint64 *pid = nullptr);
+    static QString headlessRecStopPipeName(qint64 pid);
 
     // Pure prompt and text helpers.
     static QString buildLanguageDirective(const QString &language);
@@ -183,4 +194,11 @@ private:
     QPointer<QNetworkReply> m_activeReply;
     std::unique_ptr<Job> m_job;
     std::unique_ptr<QEventLoopLocker> m_locker;
+#ifdef Q_OS_WIN
+    void finishWindowsRecording(const QString &wavPath, int durationMs);
+    QAudioSource *m_audioSource = nullptr;
+    QIODevice *m_audioIo = nullptr;
+    QFile *m_wavFile = nullptr;
+    qint64 m_wavDataBytes = 0;
+#endif
 };

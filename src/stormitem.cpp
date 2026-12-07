@@ -1,5 +1,6 @@
 #include "stormitem.h"
 
+#ifndef Q_OS_WIN
 #include <QOpenGLBuffer>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
@@ -8,8 +9,10 @@
 #include <QOpenGLVertexArrayObject>
 #include <QQuickOpenGLUtils>
 #include <QQuickWindow>
+#endif
 #include <QtGlobal>
 
+#ifndef Q_OS_WIN
 namespace {
 
 constexpr const char *kVertexShaderSource = R"GLSL(
@@ -487,15 +490,20 @@ private:
 };
 
 } // namespace
+#endif
 
-StormItem::StormItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
+StormItem::StormItem(QQuickItem *parent) : StormItemBase(parent) {
+#ifndef Q_OS_WIN
     setMirrorVertically(true);
     setFlag(ItemHasContents, true);
+#endif
 }
 
+#ifndef Q_OS_WIN
 QQuickFramebufferObject::Renderer *StormItem::createRenderer() const {
     return new StormRenderer();
 }
+#endif
 
 void StormItem::setElapsedTime(float elapsedTime) {
     if (qFuzzyCompare(1.0f + m_elapsedTime, 1.0f + elapsedTime))
