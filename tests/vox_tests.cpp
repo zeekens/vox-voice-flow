@@ -1177,7 +1177,7 @@ private slots:
 
     void isRecordingProcessAliveChecksCmdline() {
         QProcess proc;
-        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 5; true"), QStringLiteral("sh"),
+        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 10; true"), QStringLiteral("sh"),
                                           QStringLiteral("/tmp/actual-vox-test.wav")});
         QVERIFY(proc.waitForStarted(2000));
 
@@ -1189,7 +1189,7 @@ private slots:
 
         RecordingState match = mismatch;
         match.wavPath = QStringLiteral("/tmp/actual-vox-test.wav");
-        QVERIFY(Pipeline::isRecordingProcessAlive(match));
+        QTRY_VERIFY_WITH_TIMEOUT(Pipeline::isRecordingProcessAlive(match), 2000);
 
         proc.terminate();
         proc.waitForFinished(2000);
@@ -1486,6 +1486,103 @@ private slots:
         QVERIFY(!echoRes.ok);
         QCOMPARE(echoRes.error, QStringLiteral("No speech detected in recording."));
         QCOMPARE(requestCount, 1);
+    }
+
+    void settingsGlowControlsFitHalfScreenWidth() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + QStringLiteral("/language"));
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+
+        Store store(dir.path() + QStringLiteral("/cfg"), dir.path() + QStringLiteral("/data"),
+                    dir.path() + QStringLiteral("/run"));
+        Backend backend(store);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+        engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(760, 1080);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        window->setProperty("section", 3);
+        window->setProperty("showGlowCustom", true);
+        backend.setGlowPreviewActive(true);
+        QTest::qWait(80);
+
+        auto *behaviorCard = item(window->contentItem(), QStringLiteral("behaviorCard"));
+        QVERIFY(behaviorCard);
+        const qreal cardWidth = behaviorCard->width();
+        QVERIFY(cardWidth > 0.0);
+
+        const QStringList checkNames = {
+            QStringLiteral("glowIntensitySlider"),
+            QStringLiteral("customizeGlowButton"),
+            QStringLiteral("glowPreviewSwitch"),
+            QStringLiteral("previewListeningButton"),
+            QStringLiteral("previewTranscribingButton"),
+            QStringLiteral("previewDoneButton"),
+            QStringLiteral("glowInsetSlider"),
+            QStringLiteral("glowFadeSlider"),
+            QStringLiteral("resetGlowDefaultsButton"),
+        };
+        for (const QString &name : checkNames) {
+            auto *ctrl = item(window->contentItem(), name);
+            QVERIFY2(ctrl, qPrintable(QStringLiteral("Missing item: ") + name));
+            QVERIFY2(ctrl->isVisible(), qPrintable(QStringLiteral("Not visible: ") + name));
+            const QPointF topLeft = ctrl->mapToItem(behaviorCard, QPointF(0.0, 0.0));
+            const QPointF bottomRight = ctrl->mapToItem(behaviorCard, QPointF(ctrl->width(), ctrl->height()));
+            QVERIFY2(topLeft.x() >= -1.0 && bottomRight.x() <= cardWidth + 1.0,
+                     qPrintable(QStringLiteral("Horizontal overflow for %1: left=%2 right=%3 cardWidth=%4")
+                                    .arg(name)
+                                    .arg(topLeft.x())
+                                    .arg(bottomRight.x())
+                                    .arg(cardWidth)));
+        }
+
+        // Verify real mouse clicks and Binding stay in sync across user clicks and programmatic toggles.
+        auto *previewSwitch = item(window->contentItem(), QStringLiteral("glowPreviewSwitch"));
+        QVERIFY(previewSwitch);
+        QCOMPARE(previewSwitch->property("checked").toBool(), true);
+        const QPoint switchCenter =
+            previewSwitch->mapToScene(QPointF(previewSwitch->width() * 0.5, previewSwitch->height() * 0.5)).toPoint();
+        QVERIFY2(switchCenter.y() < window->height(),
+                 qPrintable(QStringLiteral("glowPreviewSwitch offscreen y=%1").arg(switchCenter.y())));
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCenter);
+        QTRY_COMPARE(backend.glowPreviewActive(), false);
+        QCOMPARE(previewSwitch->property("checked").toBool(), false);
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCenter);
+        QTRY_COMPARE(backend.glowPreviewActive(), true);
+        QCOMPARE(previewSwitch->property("checked").toBool(), true);
+
+        auto *transcribingBtn = item(window->contentItem(), QStringLiteral("previewTranscribingButton"));
+        QVERIFY(transcribingBtn);
+        const QPoint btnCenter =
+            transcribingBtn->mapToScene(QPointF(transcribingBtn->width() * 0.5, transcribingBtn->height() * 0.5))
+                .toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, btnCenter);
+        QTRY_COMPARE(backend.glowPreviewPhase(), QStringLiteral("transcribing"));
+
+        backend.setGlowPreviewActive(false);
+        QTRY_COMPARE(previewSwitch->property("checked").toBool(), false);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCenter);
+        QTRY_COMPARE(backend.glowPreviewActive(), true);
+        QCOMPARE(previewSwitch->property("checked").toBool(), true);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 };
 

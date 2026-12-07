@@ -1600,6 +1600,7 @@ ApplicationWindow {
                                 color: win.cyberCardBg
                                 border.width: 1
                                 border.color: win.cyberBorder
+                                clip: true
 
                                 Rectangle {
                                     anchors.top: parent.top
@@ -1630,10 +1631,12 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Spoken language")
                                             wrapMode: Text.Wrap
                                         }
@@ -1642,6 +1645,7 @@ ApplicationWindow {
                                             id: languageCombo
                                             objectName: "languageCombo"
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             Material.roundedScale: theme.radius
                                             textRole: "label"
                                             valueRole: "value"
@@ -1657,10 +1661,12 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Transcription (Stage 1)")
                                             wrapMode: Text.Wrap
                                         }
@@ -1669,6 +1675,7 @@ ApplicationWindow {
                                             id: sttCombo
                                             objectName: "sttCombo"
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             Material.roundedScale: theme.radius
                                             textRole: "label"
                                             valueRole: "value"
@@ -1692,23 +1699,27 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.transcriptionBackend === "openai"
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("OpenAI API key")
                                             wrapMode: Text.Wrap
                                         }
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 8
 
                                             TextField {
                                                 id: openaiKeyField
                                                 objectName: "openaiKeyField"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 100
                                                 text: backend.openaiApiKey
                                                 echoMode: win.showOpenAiKey ? TextInput.Normal : TextInput.Password
                                                 placeholderText: backend.openaiKeyFromEnv
@@ -1728,27 +1739,32 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.transcriptionBackend === "openai"
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("OpenAI model")
                                             wrapMode: Text.Wrap
                                         }
 
                                         ColumnLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 4
 
                                             RowLayout {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 spacing: 8
 
                                                 ComboBox {
                                                     id: openaiModelCombo
                                                     objectName: "openaiModelCombo"
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 90
                                                     editable: true
                                                     Material.roundedScale: theme.radius
                                                     model: backend.openaiModels
@@ -1799,11 +1815,13 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.transcriptionBackend === "openai"
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Transcription URL")
                                             wrapMode: Text.Wrap
                                         }
@@ -1811,6 +1829,7 @@ ApplicationWindow {
                                         TextField {
                                             id: openaiBaseUrlField
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             text: backend.openaiBaseUrl
                                             onEditingFinished: backend.setOpenaiBaseUrl(text)
                                         }
@@ -1818,24 +1837,28 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.transcriptionBackend === "gemini"
                                                  || backend.postProcessBackend === "gemini"
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Google API key")
                                             wrapMode: Text.Wrap
                                         }
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 8
 
                                             TextField {
                                                 id: geminiKeyField
                                                 objectName: "geminiKeyField"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 100
                                                 text: backend.geminiApiKey
                                                 echoMode: win.showGeminiKey ? TextInput.Normal : TextInput.Password
                                                 placeholderText: backend.geminiKeyFromEnv
@@ -1855,28 +1878,33 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.transcriptionBackend === "gemini"
                                                  || backend.postProcessBackend === "gemini"
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Gemini model")
                                             wrapMode: Text.Wrap
                                         }
 
                                         ColumnLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 4
 
                                             RowLayout {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 spacing: 8
 
                                                 ComboBox {
                                                     id: geminiModelCombo
                                                     objectName: "geminiModelCombo"
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 90
                                                     editable: true
                                                     Material.roundedScale: theme.radius
                                                     model: backend.geminiModels
@@ -1926,17 +1954,20 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.transcriptionBackend === "custom"
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Custom STT command")
                                             wrapMode: Text.Wrap
                                         }
 
                                         TextField {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             text: backend.customSttCommand
                                             placeholderText: qsTr("e.g. whisper-cli -f {audio}")
                                             onEditingFinished: backend.setCustomSttCommand(text)
@@ -1945,10 +1976,12 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Post-processor (Stage 2)")
                                             wrapMode: Text.Wrap
                                         }
@@ -1957,6 +1990,7 @@ ApplicationWindow {
                                             id: postCombo
                                             objectName: "postCombo"
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             Material.roundedScale: theme.radius
                                             textRole: "label"
                                             valueRole: "value"
@@ -1977,16 +2011,19 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Antigravity model")
                                             wrapMode: Text.Wrap
                                         }
 
                                         TextField {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             text: backend.agyModel
                                             onEditingFinished: backend.setAgyModel(text)
                                         }
@@ -1994,16 +2031,19 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 16
 
                                         Label {
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
                                             text: qsTr("Codex model")
                                             wrapMode: Text.Wrap
                                         }
 
                                         TextField {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
                                             text: backend.codexModel
                                             placeholderText: qsTr("Default Codex model")
                                             onEditingFinished: backend.setCodexModel(text)
@@ -2014,12 +2054,14 @@ ApplicationWindow {
 
                             // Behavior & Shortcuts card.
                             Rectangle {
+                                objectName: "behaviorCard"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: behaviorCol.implicitHeight + 36
                                 radius: win.cardRadius
                                 color: win.cyberCardBg
                                 border.width: 1
                                 border.color: win.cyberBorder
+                                clip: true
 
                                 ColumnLayout {
                                     id: behaviorCol
@@ -2029,6 +2071,7 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         text: qsTr("Delivery & Shortcuts")
                                         font.bold: true
                                         color: win.cyberPurple
@@ -2036,6 +2079,7 @@ ApplicationWindow {
 
                                     Switch {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         text: qsTr("Auto-paste dictated text into the focused window")
                                         checked: backend.autoPaste
                                         onToggled: backend.setAutoPaste(checked)
@@ -2043,6 +2087,7 @@ ApplicationWindow {
 
                                     Switch {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         text: qsTr("Show desktop notifications when recording or transcribing")
                                         checked: backend.notifyOnEvents
                                         onToggled: backend.setNotifyOnEvents(checked)
@@ -2051,6 +2096,7 @@ ApplicationWindow {
                                     Switch {
                                         objectName: "borderGlowSwitch"
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         text: qsTr("Show full-screen cyberpunk border glow while listening")
                                         checked: backend.borderGlow
                                         onToggled: backend.setBorderGlow(checked)
@@ -2058,12 +2104,14 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 14
                                         enabled: backend.borderGlow
                                         opacity: backend.borderGlow ? 1.0 : 0.45
 
                                         Label {
-                                            Layout.preferredWidth: 160
+                                            Layout.preferredWidth: 148
+                                            Layout.minimumWidth: 100
                                             text: qsTr("Lightning intensity")
                                             wrapMode: Text.Wrap
                                         }
@@ -2072,6 +2120,7 @@ ApplicationWindow {
                                             id: glowIntensitySlider
                                             objectName: "glowIntensitySlider"
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 80
                                             from: 0.1
                                             to: 1.0
                                             stepSize: 0.05
@@ -2084,7 +2133,8 @@ ApplicationWindow {
                                         }
 
                                         Label {
-                                            Layout.preferredWidth: 44
+                                            Layout.preferredWidth: 56
+                                            Layout.minimumWidth: 44
                                             horizontalAlignment: Text.AlignRight
                                             text: Math.round(glowIntensitySlider.value * 100) + "%"
                                             font.bold: true
@@ -2092,13 +2142,16 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    RowLayout {
+                                    Flow {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.preferredHeight: implicitHeight
                                         spacing: 10
                                         enabled: backend.borderGlow
                                         opacity: backend.borderGlow ? 1.0 : 0.45
 
                                         Button {
+                                            id: customizeGlowBtn
                                             objectName: "customizeGlowButton"
                                             text: (win.showGlowCustom ? "▾ " : "▸ ") + qsTr("Customize glow")
                                             Material.roundedScale: theme.radius
@@ -2107,55 +2160,72 @@ ApplicationWindow {
                                         }
 
                                         Switch {
+                                            id: glowPreviewSwitch
                                             objectName: "glowPreviewSwitch"
+                                            height: Math.max(customizeGlowBtn.implicitHeight, implicitHeight)
                                             text: qsTr("Preview glow")
-                                            checked: backend.glowPreviewActive
                                             onToggled: backend.setGlowPreviewActive(checked)
+
+                                            Binding {
+                                                target: glowPreviewSwitch
+                                                property: "checked"
+                                                value: backend.glowPreviewActive
+                                                restoreMode: Binding.RestoreNone
+                                            }
+                                        }
+                                    }
+
+                                    Flow {
+                                        id: glowPreviewPhaseFlow
+                                        objectName: "glowPreviewPhaseFlow"
+                                        visible: backend.glowPreviewActive && backend.borderGlow
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.preferredHeight: implicitHeight
+                                        spacing: 8
+
+                                        Button {
+                                            objectName: "previewListeningButton"
+                                            text: qsTr("Listening")
+                                            highlighted: backend.glowPreviewPhase === "listening"
+                                            Material.roundedScale: theme.radius
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: backend.setGlowPreviewPhase("listening")
                                         }
 
-                                        Item { Layout.fillWidth: true }
+                                        Button {
+                                            objectName: "previewTranscribingButton"
+                                            text: qsTr("Transcribing")
+                                            highlighted: backend.glowPreviewPhase === "transcribing"
+                                            Material.roundedScale: theme.radius
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: backend.setGlowPreviewPhase("transcribing")
+                                        }
 
-                                        RowLayout {
-                                            visible: backend.glowPreviewActive
-                                            spacing: 6
-
-                                            Button {
-                                                text: qsTr("Listening")
-                                                highlighted: backend.glowPreviewPhase === "listening"
-                                                Material.roundedScale: theme.radius
-                                                focusPolicy: Qt.NoFocus
-                                                onClicked: backend.setGlowPreviewPhase("listening")
-                                            }
-
-                                            Button {
-                                                text: qsTr("Transcribing")
-                                                highlighted: backend.glowPreviewPhase === "transcribing"
-                                                Material.roundedScale: theme.radius
-                                                focusPolicy: Qt.NoFocus
-                                                onClicked: backend.setGlowPreviewPhase("transcribing")
-                                            }
-
-                                            Button {
-                                                text: qsTr("Completed")
-                                                highlighted: backend.glowPreviewPhase === "done"
-                                                Material.roundedScale: theme.radius
-                                                focusPolicy: Qt.NoFocus
-                                                onClicked: backend.setGlowPreviewPhase("done")
-                                            }
+                                        Button {
+                                            objectName: "previewDoneButton"
+                                            text: qsTr("Completed")
+                                            highlighted: backend.glowPreviewPhase === "done"
+                                            Material.roundedScale: theme.radius
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: backend.setGlowPreviewPhase("done")
                                         }
                                     }
 
                                     ColumnLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: win.showGlowCustom && backend.borderGlow
                                         spacing: 8
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 14
 
                                             Label {
-                                                Layout.preferredWidth: 160
+                                                Layout.preferredWidth: 148
+                                                Layout.minimumWidth: 100
                                                 text: qsTr("Edge inset")
                                                 wrapMode: Text.Wrap
                                             }
@@ -2164,6 +2234,7 @@ ApplicationWindow {
                                                 id: glowInsetSlider
                                                 objectName: "glowInsetSlider"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 80
                                                 from: 0
                                                 to: 40
                                                 stepSize: 1
@@ -2177,6 +2248,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.preferredWidth: 56
+                                                Layout.minimumWidth: 44
                                                 horizontalAlignment: Text.AlignRight
                                                 text: Math.round(glowInsetSlider.value) + " px"
                                                 font.bold: true
@@ -2186,10 +2258,12 @@ ApplicationWindow {
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 14
 
                                             Label {
-                                                Layout.preferredWidth: 160
+                                                Layout.preferredWidth: 148
+                                                Layout.minimumWidth: 100
                                                 text: qsTr("Corner rounding")
                                                 wrapMode: Text.Wrap
                                             }
@@ -2198,6 +2272,7 @@ ApplicationWindow {
                                                 id: glowCornerSlider
                                                 objectName: "glowCornerSlider"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 80
                                                 from: 0
                                                 to: 120
                                                 stepSize: 2
@@ -2211,6 +2286,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.preferredWidth: 56
+                                                Layout.minimumWidth: 44
                                                 horizontalAlignment: Text.AlignRight
                                                 text: Math.round(glowCornerSlider.value) + " px"
                                                 font.bold: true
@@ -2220,10 +2296,12 @@ ApplicationWindow {
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 14
 
                                             Label {
-                                                Layout.preferredWidth: 160
+                                                Layout.preferredWidth: 148
+                                                Layout.minimumWidth: 100
                                                 text: qsTr("Border thickness")
                                                 wrapMode: Text.Wrap
                                             }
@@ -2232,6 +2310,7 @@ ApplicationWindow {
                                                 id: glowThicknessSlider
                                                 objectName: "glowThicknessSlider"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 80
                                                 from: 0.30
                                                 to: 1.30
                                                 stepSize: 0.05
@@ -2245,6 +2324,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.preferredWidth: 56
+                                                Layout.minimumWidth: 44
                                                 horizontalAlignment: Text.AlignRight
                                                 text: Math.round(glowThicknessSlider.value * 100) + "%"
                                                 font.bold: true
@@ -2254,10 +2334,12 @@ ApplicationWindow {
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 14
 
                                             Label {
-                                                Layout.preferredWidth: 160
+                                                Layout.preferredWidth: 148
+                                                Layout.minimumWidth: 100
                                                 text: qsTr("Orbit speed")
                                                 wrapMode: Text.Wrap
                                             }
@@ -2266,6 +2348,7 @@ ApplicationWindow {
                                                 id: glowOrbitSlider
                                                 objectName: "glowOrbitSlider"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 80
                                                 from: 0.05
                                                 to: 1.50
                                                 stepSize: 0.05
@@ -2279,6 +2362,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.preferredWidth: 56
+                                                Layout.minimumWidth: 44
                                                 horizontalAlignment: Text.AlignRight
                                                 text: glowOrbitSlider.value.toFixed(2) + "x"
                                                 font.bold: true
@@ -2288,10 +2372,12 @@ ApplicationWindow {
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 14
 
                                             Label {
-                                                Layout.preferredWidth: 160
+                                                Layout.preferredWidth: 148
+                                                Layout.minimumWidth: 100
                                                 text: qsTr("Fade-out duration")
                                                 wrapMode: Text.Wrap
                                             }
@@ -2300,6 +2386,7 @@ ApplicationWindow {
                                                 id: glowFadeSlider
                                                 objectName: "glowFadeSlider"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 80
                                                 from: 200
                                                 to: 2500
                                                 stepSize: 50
@@ -2313,6 +2400,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.preferredWidth: 56
+                                                Layout.minimumWidth: 44
                                                 horizontalAlignment: Text.AlignRight
                                                 text: Math.round(glowFadeSlider.value) + " ms"
                                                 font.bold: true
@@ -2322,6 +2410,7 @@ ApplicationWindow {
 
                                         RowLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
 
                                             Item { Layout.fillWidth: true }
 
@@ -2337,6 +2426,7 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         wrapMode: Text.Wrap
                                         color: theme.colors.muted || theme.foreground
                                         font.pixelSize: 12
