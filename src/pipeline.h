@@ -122,6 +122,7 @@ public:
     static QStringList filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, const QString &currentModel = {});
     static QStringList filterAndSortGeminiModels(const QJsonDocument &doc, const QString &currentModel = {});
     static QUrl openAiModelsEndpointFromBase(const QString &baseUrl);
+    static QString modelPriceHint(const QString &backend, const QString &model);
     static QString compactPreview(const QString &text, int maxChars = 130);
 
 signals:

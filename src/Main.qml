@@ -1803,6 +1803,16 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.fillWidth: true
+                                                visible: backend.openaiModelPriceHint !== ""
+                                                text: qsTr("Est. rate: %1").arg(backend.openaiModelPriceHint)
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 11
+                                                color: win.cyberCyan
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
                                                 visible: backend.openaiProbeStatus !== ""
                                                 text: backend.openaiProbeStatus
                                                 textFormat: Text.PlainText
@@ -1938,6 +1948,16 @@ ApplicationWindow {
                                                     focusPolicy: Qt.NoFocus
                                                     onClicked: backend.probeGeminiModels(geminiKeyField.text)
                                                 }
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                visible: backend.geminiModelPriceHint !== ""
+                                                text: qsTr("Est. rate: %1").arg(backend.geminiModelPriceHint)
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 11
+                                                color: win.cyberCyan
+                                                elide: Text.ElideRight
                                             }
 
                                             Label {

@@ -51,9 +51,11 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList openaiModels READ openaiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(bool probingOpenaiModels READ probingOpenaiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(QString openaiProbeStatus READ openaiProbeStatus NOTIFY modelProbeChanged)
+    Q_PROPERTY(QString openaiModelPriceHint READ openaiModelPriceHint NOTIFY configChanged)
     Q_PROPERTY(QStringList geminiModels READ geminiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(bool probingGeminiModels READ probingGeminiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(QString geminiProbeStatus READ geminiProbeStatus NOTIFY modelProbeChanged)
+    Q_PROPERTY(QString geminiModelPriceHint READ geminiModelPriceHint NOTIFY configChanged)
 
     Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
@@ -114,9 +116,11 @@ public:
     QStringList openaiModels() const { return m_openaiModels; }
     bool probingOpenaiModels() const { return m_probingOpenaiModels; }
     QString openaiProbeStatus() const { return m_openaiProbeStatus; }
+    QString openaiModelPriceHint() const;
     QStringList geminiModels() const { return m_geminiModels; }
     bool probingGeminiModels() const { return m_probingGeminiModels; }
     QString geminiProbeStatus() const { return m_geminiProbeStatus; }
+    QString geminiModelPriceHint() const;
 
     QVariantList modes() const;
     QVariantList history() const;

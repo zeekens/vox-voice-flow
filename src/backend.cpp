@@ -46,8 +46,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     if (!m_config.openaiModel.trimmed().isEmpty() && !m_openaiModels.contains(m_config.openaiModel.trimmed()))
         m_openaiModels.prepend(m_config.openaiModel.trimmed());
 
-    m_geminiModels = {QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.5-flash-lite"),
-                      QStringLiteral("gemini-2.5-pro")};
+    m_geminiModels = {QStringLiteral("gemini-3.5-transcribe"), QStringLiteral("gemini-3.5-flash-lite"),
+                      QStringLiteral("gemini-3.8-flash"), QStringLiteral("gemini-2.5-flash"),
+                      QStringLiteral("gemini-4-hydrogen")};
     if (!m_config.geminiModel.trimmed().isEmpty() && !m_geminiModels.contains(m_config.geminiModel.trimmed()))
         m_geminiModels.prepend(m_config.geminiModel.trimmed());
 
@@ -340,6 +341,14 @@ qint64 Backend::totalRequests() const {
     for (const ModelUsageStats &s : m_usage)
         total += s.requests;
     return total;
+}
+
+QString Backend::openaiModelPriceHint() const {
+    return Pipeline::modelPriceHint(QStringLiteral("openai"), m_config.openaiModel);
+}
+
+QString Backend::geminiModelPriceHint() const {
+    return Pipeline::modelPriceHint(QStringLiteral("gemini"), m_config.geminiModel);
 }
 
 QVariantList Backend::replacements() const {

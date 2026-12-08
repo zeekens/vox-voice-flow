@@ -2131,12 +2131,16 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
 
     auto rankOf = [](const QString &id) -> int {
         const QString lower = id.toLower();
+        if (lower.contains(QStringLiteral("transcribe")))
+            return 0;
         if (lower.contains(QStringLiteral("flash-lite")))
-            return 2;
-        if (lower.contains(QStringLiteral("flash")))
             return 1;
-        if (lower.contains(QStringLiteral("pro")))
+        if (lower.contains(QStringLiteral("flash")))
+            return 2;
+        if (lower == QLatin1String("gemini-4-hydrogen"))
             return 3;
+        if (lower.contains(QStringLiteral("pro")) || lower.startsWith(QStringLiteral("gemini-4-")))
+            return 4;
         return 10;
     };
 
@@ -2151,7 +2155,10 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
         if (!lower.contains(QStringLiteral("gemini")))
             continue;
         if (lower.contains(QStringLiteral("embedding")) || lower.contains(QStringLiteral("imagen"))
-            || lower.contains(QStringLiteral("veo")) || lower.contains(QStringLiteral("-tts")))
+            || lower.contains(QStringLiteral("veo")) || lower.contains(QStringLiteral("-tts"))
+            || lower.contains(QStringLiteral("-image")) || lower.contains(QStringLiteral("nano-banana"))
+            || lower.contains(QStringLiteral("omni")) || lower.contains(QStringLiteral("robotics"))
+            || lower.contains(QStringLiteral("computer-use")) || lower.contains(QStringLiteral("customtools")))
             continue;
 
         const QJsonArray methods = m.value(QStringLiteral("supportedGenerationMethods")).toArray();
@@ -2178,6 +2185,48 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
     if (!cur.isEmpty() && !models.contains(cur))
         models.prepend(cur);
     return models;
+}
+
+QString Pipeline::modelPriceHint(const QString &backend, const QString &model) {
+    const QString low = model.trimmed().toLower();
+    if (low.isEmpty())
+        return {};
+
+    if (backend == QLatin1String("gemini")) {
+        if (low == QLatin1String("gemini-3.5-transcribe"))
+            return QStringLiteral("$2.00/1M audio in • $12.00/1M out (~$0.005/min)");
+        if (low == QLatin1String("gemini-2.5-flash-lite"))
+            return QStringLiteral("$0.30/1M audio in • $0.40/1M out (~$0.0005/min)");
+        if (low == QLatin1String("gemini-3.1-flash-lite") || low == QLatin1String("gemini-3.1-flash-lite-preview"))
+            return QStringLiteral("$0.50/1M audio in • $1.50/1M out (~$0.001/min)");
+        if (low == QLatin1String("gemini-3.5-flash-lite"))
+            return QStringLiteral("$0.30/1M in • $2.50/1M out (~$0.0009/min)");
+        if (low == QLatin1String("gemini-3-flash-preview"))
+            return QStringLiteral("$1.00/1M audio in • $3.00/1M out (~$0.002/min)");
+        if (low == QLatin1String("gemini-3.8-flash") || low == QLatin1String("gemini-3.6-flash"))
+            return QStringLiteral("$0.75/1M in • $3.75/1M out (promo through Dec 2026)");
+        if (low == QLatin1String("gemini-4-hydrogen"))
+            return QStringLiteral("$1.50/1M in • $7.50/1M out (incl. thinking)");
+        if (low == QLatin1String("gemini-3.1-pro-preview"))
+            return QStringLiteral("$2.00/1M in • $12.00/1M out (incl. thinking)");
+        if (low == QLatin1String("gemini-4-neon"))
+            return QStringLiteral("$3.00/1M in • $15.00/1M out (incl. thinking)");
+        if (low == QLatin1String("gemini-4-carbon") || low == QLatin1String("gemini-4-argon"))
+            return QStringLiteral("$4.00/1M in • $20.00/1M out (incl. thinking)");
+        return {};
+    }
+
+    if (backend == QLatin1String("openai")) {
+        if (low.startsWith(QStringLiteral("gpt-4o-mini-transcribe")))
+            return QStringLiteral("$1.25/1M in • $5.00/1M out (~$0.003/min)");
+        if (low.startsWith(QStringLiteral("gpt-4o-transcribe")))
+            return QStringLiteral("$2.50/1M in • $10.00/1M out (~$0.006/min)");
+        if (low == QLatin1String("whisper-1"))
+            return QStringLiteral("$0.006/min");
+        return {};
+    }
+
+    return {};
 }
 
 QString Pipeline::compactPreview(const QString &text, int maxChars) {

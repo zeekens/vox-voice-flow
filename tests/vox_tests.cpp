@@ -1281,15 +1281,33 @@ private slots:
             R"({"models":[
                 {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
                 {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-hydrogen","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-transcribe","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash-image","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-nano-banana-3","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-omni-1.2-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-robotics-er-2-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-computer-use-preview-10-2025","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-pro-preview-customtools","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/imagen-3.0-generate-002","supportedGenerationMethods":["predict"]}
             ]})");
         const QStringList models = Pipeline::filterAndSortGeminiModels(doc);
-        QCOMPARE(models, QStringList({QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.0-flash"),
-                                      QStringLiteral("gemini-2.5-flash-lite"), QStringLiteral("gemini-2.5-pro")}));
+        QCOMPARE(models,
+                 QStringList({QStringLiteral("gemini-3.5-transcribe"), QStringLiteral("gemini-3.5-flash-lite"),
+                              QStringLiteral("gemini-3.8-flash"), QStringLiteral("gemini-2.5-flash"),
+                              QStringLiteral("gemini-4-hydrogen"), QStringLiteral("gemini-2.5-pro")}));
+
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-3.5-transcribe"))
+                    .contains(QStringLiteral("$2.00")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-4-hydrogen"))
+                    .contains(QStringLiteral("$1.50")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-mini-transcribe"))
+                    .contains(QStringLiteral("$1.25")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("custom-unknown-model")).isEmpty());
     }
 
     void pipelineGeminiCombinedAndStage2AndUsage() {
