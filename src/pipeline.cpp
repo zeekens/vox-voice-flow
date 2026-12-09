@@ -2134,43 +2134,64 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
             return a < b;
         });
     } else {
+        struct OpenAiCandidate {
+            QString name;
+            QString lower;
+            int family = 4;
+            int major = 0;
+            int minor = 0;
+            bool isCanonicalAlias = false;
+            bool isDated = false;
+        };
+
         static const QRegularExpression datedSuffixRe(QStringLiteral("-\\d{4}-\\d{2}-\\d{2}$"));
+        static const QRegularExpression versionRe(QStringLiteral("(?:gpt|whisper)-(\\d+)(?:\\.(\\d+))?"));
+
         QSet<QString> lowerVoiceSet;
         for (const QString &id : std::as_const(voiceIds))
             lowerVoiceSet.insert(id.toLower());
 
-        QHash<int, QStringList> buckets;
+        QHash<int, QList<OpenAiCandidate>> buckets;
         for (const QString &id : std::as_const(voiceIds)) {
             const QString lower = id.toLower();
-            const QRegularExpressionMatch m = datedSuffixRe.match(lower);
-            if (m.hasMatch()) {
-                const QString base = lower.left(m.capturedStart());
+            const QRegularExpressionMatch dm = datedSuffixRe.match(lower);
+            if (dm.hasMatch()) {
+                const QString base = lower.left(dm.capturedStart());
                 if (lowerVoiceSet.contains(base))
                     continue;
             }
-            buckets[familyOf(id)].append(id);
+            OpenAiCandidate c;
+            c.name = id;
+            c.lower = lower;
+            c.family = familyOf(id);
+            const QRegularExpressionMatch vm = versionRe.match(lower);
+            if (vm.hasMatch()) {
+                c.major = vm.captured(1).toInt();
+                c.minor = vm.captured(2).isEmpty() ? 0 : vm.captured(2).toInt();
+            }
+            c.isCanonicalAlias = (lower == QLatin1String("gpt-transcribe"));
+            c.isDated = dm.hasMatch();
+            buckets[c.family].append(c);
         }
 
-        for (int fam : {0, 1, 2, 3, 4}) {
-            QStringList &group = buckets[fam];
-            std::sort(group.begin(), group.end(), [&](const QString &a, const QString &b) {
-                const int ra = rankOf(a);
-                const int rb = rankOf(b);
-                if (ra != rb)
-                    return ra < rb;
-                return a > b;
+        for (int fam : {0, 1, 3, 2, 4}) {
+            QList<OpenAiCandidate> &group = buckets[fam];
+            std::sort(group.begin(), group.end(), [](const OpenAiCandidate &a, const OpenAiCandidate &b) {
+                if (a.isCanonicalAlias != b.isCanonicalAlias)
+                    return a.isCanonicalAlias;
+                if (a.major != b.major)
+                    return a.major > b.major;
+                if (a.minor != b.minor)
+                    return a.minor > b.minor;
+                if (a.isDated != b.isDated)
+                    return !a.isDated;
+                if (a.name.size() != b.name.size())
+                    return a.name.size() < b.name.size();
+                return a.name > b.name;
             });
             for (int i = 0; i < group.size() && i < 2; ++i)
-                result.append(group.at(i));
+                result.append(group.at(i).name);
         }
-
-        std::sort(result.begin(), result.end(), [&](const QString &a, const QString &b) {
-            const int ra = rankOf(a);
-            const int rb = rankOf(b);
-            if (ra != rb)
-                return ra < rb;
-            return a > b;
-        });
     }
 
     const QString cur = currentModel.trimmed();
@@ -2194,17 +2215,19 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
     };
 
     static const QRegularExpression versionRe(QStringLiteral("^gemini-(\\d+)(?:\\.(\\d+))?"));
+    static const QRegularExpression previewSuffixRe(
+        QStringLiteral("-preview(?:-\\d{2,4}(?:-\\d{2,4})?(?:-\\d{2})?)?$"));
     QHash<int, QList<Candidate>> buckets;
     QSet<QString> seenNames;
 
-    auto familyOf = [](const QString &lower) -> int {
+    auto familyOf = [](const QString &lower, int major) -> int {
         if (lower.contains(QStringLiteral("transcribe")))
             return 0;
         if (lower.contains(QStringLiteral("flash-lite")))
             return 1;
         if (lower.contains(QStringLiteral("flash")))
             return 2;
-        if (lower.startsWith(QStringLiteral("gemini-4-")))
+        if (major == 4)
             return 3;
         return 10;
     };
@@ -2234,7 +2257,8 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
             || lower.contains(QStringLiteral("-image")) || lower.contains(QStringLiteral("nano-banana"))
             || lower.contains(QStringLiteral("omni")) || lower.contains(QStringLiteral("robotics"))
             || lower.contains(QStringLiteral("computer-use")) || lower.contains(QStringLiteral("customtools"))
-            || lower.contains(QStringLiteral("argon")) || lower.contains(QStringLiteral("-pro")))
+            || lower.contains(QStringLiteral("argon")) || lower.endsWith(QStringLiteral("-pro"))
+            || lower.contains(QStringLiteral("-pro-")))
             continue;
 
         const QJsonArray methods = m.value(QStringLiteral("supportedGenerationMethods")).toArray();
@@ -2252,12 +2276,12 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
         Candidate c;
         c.name = name;
         c.lower = lower;
-        c.family = familyOf(lower);
         const QRegularExpressionMatch vm = versionRe.match(lower);
         if (vm.hasMatch()) {
             c.major = vm.captured(1).toInt();
             c.minor = vm.captured(2).isEmpty() ? 0 : vm.captured(2).toInt();
         }
+        c.family = familyOf(lower, c.major);
         if (c.family == 3)
             c.elementRank = elementRankOf(lower);
         c.isLatest = lower.endsWith(QStringLiteral("-latest"));
@@ -2284,8 +2308,9 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
         for (const Candidate &c : raw) {
             if (hasNonLatest && c.isLatest)
                 continue;
-            if (c.lower.endsWith(QStringLiteral("-preview"))) {
-                const QString stableBase = c.lower.chopped(8);
+            const QRegularExpressionMatch pm = previewSuffixRe.match(c.lower);
+            if (pm.hasMatch()) {
+                const QString stableBase = c.lower.left(pm.capturedStart());
                 if (familyLowerNames.contains(stableBase))
                     continue;
             }
@@ -2301,6 +2326,8 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
                 return !a.isPreview;
             if (a.elementRank != b.elementRank)
                 return a.elementRank < b.elementRank;
+            if (a.name.size() != b.name.size())
+                return a.name.size() < b.name.size();
             return a.name > b.name;
         });
 
@@ -2328,6 +2355,8 @@ QString Pipeline::modelPriceHint(const QString &backend, const QString &model) {
             return QStringLiteral("$0.50/1M audio in • $1.50/1M out (~$0.001/min)");
         if (low == QLatin1String("gemini-3.5-flash-lite"))
             return QStringLiteral("$0.30/1M in • $2.50/1M out (~$0.0009/min)");
+        if (low == QLatin1String("gemini-2.5-flash"))
+            return QStringLiteral("$1.00/1M audio in • $2.50/1M out (~$0.002/min)");
         if (low == QLatin1String("gemini-3-flash-preview"))
             return QStringLiteral("$1.00/1M audio in • $3.00/1M out (~$0.002/min)");
         if (low == QLatin1String("gemini-3.8-flash") || low == QLatin1String("gemini-3.6-flash"))
@@ -2344,6 +2373,8 @@ QString Pipeline::modelPriceHint(const QString &backend, const QString &model) {
     }
 
     if (backend == QLatin1String("openai")) {
+        if (low == QLatin1String("gpt-transcribe"))
+            return QStringLiteral("~$0.0045/min");
         if (low.startsWith(QStringLiteral("gpt-4o-mini-transcribe")))
             return QStringLiteral("$1.25/1M in • $5.00/1M out (~$0.003/min)");
         if (low.startsWith(QStringLiteral("gpt-4o-transcribe")))

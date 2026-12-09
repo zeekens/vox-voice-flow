@@ -1802,7 +1802,9 @@ ApplicationWindow {
                                             }
 
                                             Label {
+                                                objectName: "openaiPriceHintLabel"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 visible: backend.openaiModelPriceHint !== ""
                                                 text: qsTr("Est. rate: %1").arg(backend.openaiModelPriceHint)
                                                 textFormat: Text.PlainText
@@ -1813,6 +1815,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 visible: backend.openaiProbeStatus !== ""
                                                 text: backend.openaiProbeStatus
                                                 textFormat: Text.PlainText
@@ -1951,7 +1954,9 @@ ApplicationWindow {
                                             }
 
                                             Label {
+                                                objectName: "geminiPriceHintLabel"
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 visible: backend.geminiModelPriceHint !== ""
                                                 text: qsTr("Est. rate: %1").arg(backend.geminiModelPriceHint)
                                                 textFormat: Text.PlainText
@@ -1962,6 +1967,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 visible: backend.geminiProbeStatus !== ""
                                                 text: backend.geminiProbeStatus
                                                 textFormat: Text.PlainText
@@ -2098,28 +2104,51 @@ ApplicationWindow {
                                     }
 
                                     Switch {
+                                        id: autoPasteSwitch
+                                        objectName: "autoPasteSwitch"
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         text: qsTr("Auto-paste dictated text into the focused window")
-                                        checked: backend.autoPaste
                                         onToggled: backend.setAutoPaste(checked)
+
+                                        Binding {
+                                            target: autoPasteSwitch
+                                            property: "checked"
+                                            value: backend.autoPaste
+                                            restoreMode: Binding.RestoreNone
+                                        }
                                     }
 
                                     Switch {
+                                        id: notifyOnEventsSwitch
+                                        objectName: "notifyOnEventsSwitch"
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         text: qsTr("Show desktop notifications when recording or transcribing")
-                                        checked: backend.notifyOnEvents
                                         onToggled: backend.setNotifyOnEvents(checked)
+
+                                        Binding {
+                                            target: notifyOnEventsSwitch
+                                            property: "checked"
+                                            value: backend.notifyOnEvents
+                                            restoreMode: Binding.RestoreNone
+                                        }
                                     }
 
                                     Switch {
+                                        id: borderGlowSwitch
                                         objectName: "borderGlowSwitch"
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         text: qsTr("Show full-screen cyberpunk border glow while listening")
-                                        checked: backend.borderGlow
                                         onToggled: backend.setBorderGlow(checked)
+
+                                        Binding {
+                                            target: borderGlowSwitch
+                                            property: "checked"
+                                            value: backend.borderGlow
+                                            restoreMode: Binding.RestoreNone
+                                        }
                                     }
 
                                     RowLayout {
