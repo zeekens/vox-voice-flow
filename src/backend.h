@@ -48,6 +48,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool glowPreviewActive READ glowPreviewActive NOTIFY glowPreviewChanged)
     Q_PROPERTY(QString glowPreviewPhase READ glowPreviewPhase NOTIFY glowPreviewChanged)
     Q_PROPERTY(QString pttKey READ pttKey NOTIFY configChanged)
+    Q_PROPERTY(QString pttKey2 READ pttKey2 NOTIFY configChanged)
     Q_PROPERTY(bool launchAtStartup READ launchAtStartup NOTIFY configChanged)
     Q_PROPERTY(bool isWindows READ isWindows CONSTANT)
 
@@ -79,6 +80,7 @@ public:
 
     bool startIpcServer();
     void setHoldEventLoop(bool hold) { m_pipeline.setHoldEventLoop(hold); }
+    void prewarmGlow();
 
     bool recording() const { return m_recording; }
     bool busy() const { return m_busy; }
@@ -114,6 +116,7 @@ public:
     bool glowPreviewActive() const { return m_glowPreviewActive; }
     QString glowPreviewPhase() const { return m_glowPreviewPhase; }
     QString pttKey() const { return m_config.pttKey; }
+    QString pttKey2() const { return m_config.pttKey2; }
     bool launchAtStartup() const { return m_config.launchAtStartup; }
     bool isWindows() const {
 #ifdef Q_OS_WIN
@@ -181,6 +184,7 @@ public:
     Q_INVOKABLE void pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
                                            double borderScale, double orbitSpeed, int fadeMs);
     Q_INVOKABLE void setPttKey(const QString &key);
+    Q_INVOKABLE void setPttKey2(const QString &key);
     Q_INVOKABLE void setLaunchAtStartup(bool enabled);
     Q_INVOKABLE void probeOpenaiModels(const QString &apiKeyInput = {}, const QString &baseUrlInput = {});
     Q_INVOKABLE void probeGeminiModels(const QString &apiKeyInput = {});
@@ -250,6 +254,7 @@ private:
 
     bool m_glowPreviewActive = false;
     QString m_glowPreviewPhase = QStringLiteral("listening");
+    bool m_glowListeningSent = false;
 
     QNetworkAccessManager m_probeNam;
     QStringList m_openaiModels;

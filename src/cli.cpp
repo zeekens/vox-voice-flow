@@ -441,6 +441,7 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("glowFadeMs"), config.glowFadeMs);
             obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
             obj.insert(QStringLiteral("pttKey"), config.pttKey);
+            obj.insert(QStringLiteral("pttKey2"), config.pttKey2);
             obj.insert(QStringLiteral("launchAtStartup"), config.launchAtStartup);
             obj.insert(QStringLiteral("historyCount"), static_cast<int>(hist.size()));
             printJson(obj);
@@ -473,7 +474,7 @@ int runCli(int argc, char *argv[]) {
             const QString err = QStringLiteral(
                 "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|gemini-key|gemini-model|"
                 "agy-model|codex-model|glow|glow-intensity|glow-inset|glow-corner|glow-thickness|glow-orbit|"
-                "glow-fade|auto-paste> <value>");
+                "glow-fade|auto-paste|ptt-key|ptt-key-2|launch-at-startup> <value>");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
             else
@@ -577,17 +578,18 @@ int runCli(int argc, char *argv[]) {
             updated.autoPaste = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
         } else if (key == QLatin1String("ptt-key")) {
             const QString normalized = val.trimmed().toLower();
-            const QStringList allowed{QStringLiteral("rwin"), QStringLiteral("apps"), QStringLiteral("rctrl"),
-                                      QStringLiteral("ralt"), QStringLiteral("f13"), QStringLiteral("f14"),
-                                      QStringLiteral("f15"), QStringLiteral("f16"), QStringLiteral("f17"),
-                                      QStringLiteral("f18"), QStringLiteral("f19"), QStringLiteral("f20"),
-                                      QStringLiteral("f21"), QStringLiteral("f22"), QStringLiteral("f23"),
-                                      QStringLiteral("f24"), QStringLiteral("none")};
-            if (!allowed.contains(normalized)) {
+            if (!Store::allowedPttKeys().contains(normalized)) {
                 QTextStream(stderr) << "Invalid ptt-key: " << val << "\n";
                 return 1;
             }
             updated.pttKey = normalized;
+        } else if (key == QLatin1String("ptt-key-2")) {
+            const QString normalized = val.trimmed().toLower();
+            if (!Store::allowedPttKeys().contains(normalized)) {
+                QTextStream(stderr) << "Invalid ptt-key-2: " << val << "\n";
+                return 1;
+            }
+            updated.pttKey2 = normalized;
         } else if (key == QLatin1String("launch-at-startup")) {
             updated.launchAtStartup = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
 #ifdef Q_OS_WIN

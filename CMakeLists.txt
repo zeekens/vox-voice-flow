@@ -48,6 +48,12 @@ endif()
 
 add_executable(vox src/main.cpp src/resources.qrc)
 target_link_libraries(vox PRIVATE vox_core)
+if(WIN32)
+  set_target_properties(vox PROPERTIES WIN32_EXECUTABLE TRUE)
+  if(MSVC)
+    target_link_options(vox PRIVATE /ENTRY:mainCRTStartup)
+  endif()
+endif()
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()

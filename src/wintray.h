@@ -6,6 +6,7 @@
 
 class Backend;
 class QAction;
+class QActionGroup;
 class QMenu;
 class QSystemTrayIcon;
 
@@ -39,6 +40,8 @@ private:
     QAction *m_openAction = nullptr;
     QAction *m_toggleAction = nullptr;
     QMenu *m_modeMenu = nullptr;
+    QActionGroup *m_modeGroup = nullptr;
     QMenu *m_langMenu = nullptr;
+    QActionGroup *m_langGroup = nullptr;
     QAction *m_quitAction = nullptr;
 };

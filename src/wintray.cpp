@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QCursor>
 #include <QDir>
 #include <QIcon>
 #include <QMenu>
@@ -27,12 +28,22 @@ WinTray::WinTray(Backend *backend, QObject *parent)
     m_menu->addSeparator();
     m_quitAction = m_menu->addAction(tr("Quit"), this, &WinTray::quitRequested);
 
+#ifndef Q_OS_WIN
     m_tray->setContextMenu(m_menu);
+#endif
     m_tray->setToolTip(QStringLiteral("Vox"));
 
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
             emit openRequested();
+        } else if (reason == QSystemTrayIcon::Context && m_menu) {
+            m_menu->popup(QCursor::pos());
+            m_menu->activateWindow();
+#ifdef Q_OS_WIN
+            if (HWND hwnd = reinterpret_cast<HWND>(m_menu->winId()))
+                SetForegroundWindow(hwnd);
+#endif
+        }
     });
 
     if (m_backend) {
@@ -104,8 +115,9 @@ void WinTray::rebuildDynamicMenus() {
         return;
 
     m_modeMenu->clear();
-    auto *modeGroup = new QActionGroup(m_modeMenu);
-    modeGroup->setExclusive(true);
+    delete m_modeGroup;
+    m_modeGroup = new QActionGroup(m_modeMenu);
+    m_modeGroup->setExclusive(true);
     const QVariantList modes = m_backend->modes();
     const QString activeId = m_backend->activeModeId();
     for (const QVariant &v : modes) {
@@ -115,7 +127,7 @@ void WinTray::rebuildDynamicMenus() {
         QAction *act = m_modeMenu->addAction(name);
         act->setCheckable(true);
         act->setChecked(id == activeId);
-        modeGroup->addAction(act);
+        m_modeGroup->addAction(act);
         connect(act, &QAction::triggered, this, [this, id]() {
             if (m_backend)
                 m_backend->selectMode(id);
@@ -123,8 +135,9 @@ void WinTray::rebuildDynamicMenus() {
     }
 
     m_langMenu->clear();
-    auto *langGroup = new QActionGroup(m_langMenu);
-    langGroup->setExclusive(true);
+    delete m_langGroup;
+    m_langGroup = new QActionGroup(m_langMenu);
+    m_langGroup->setExclusive(true);
     const QString activeLang = m_backend->language();
     const QList<QPair<QString, QString>> langs = {
         {QStringLiteral("auto"), tr("Auto (EN / SV)")},
@@ -135,7 +148,7 @@ void WinTray::rebuildDynamicMenus() {
         QAction *act = m_langMenu->addAction(pair.second);
         act->setCheckable(true);
         act->setChecked(activeLang == pair.first);
-        langGroup->addAction(act);
+        m_langGroup->addAction(act);
         connect(act, &QAction::triggered, this, [this, code = pair.first]() {
             if (m_backend)
                 m_backend->setLanguage(code);

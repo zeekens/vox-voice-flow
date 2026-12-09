@@ -29,6 +29,7 @@
 #include <QAudioDevice>
 #include <QAudioFormat>
 #include <QMediaDevices>
+#include <io.h>
 #include <windows.h>
 #endif
 
@@ -369,6 +370,9 @@ void Pipeline::startRecording(const QString &wavPath) {
             if (*pendingFlush >= 4096) {
                 *pendingFlush = 0;
                 m_wavFile->flush();
+                const int fd = m_wavFile->handle();
+                if (fd >= 0)
+                    FlushFileBuffers(reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
             }
         }
     });
@@ -1843,6 +1847,62 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
     startDetachedHidden(voxBin, {QStringLiteral("worker")});
 }
 
+namespace {
+
+QStringList buildGlowArgs(const AppConfig &config, const QString &state, const QString &modeName = {},
+                          const QString &message = {}, int timeoutMs = 0, bool preview = false) {
+    QStringList args{QStringLiteral("glow"),
+                     QStringLiteral("--phase"), state,
+                     QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2),
+                     QStringLiteral("--inset"), QString::number(qBound(0.0, config.glowInset, 40.0), 'f', 1),
+                     QStringLiteral("--corner"), QString::number(qBound(0.0, config.glowCornerRadius, 120.0), 'f', 1),
+                     QStringLiteral("--border-scale"), QString::number(qBound(0.30, config.glowBorderScale, 1.30), 'f', 2),
+                     QStringLiteral("--orbit-speed"), QString::number(qBound(0.05, config.glowOrbitSpeed, 1.50), 'f', 2),
+                     QStringLiteral("--fade-ms"), QString::number(qBound(200, config.glowFadeMs, 2500))};
+    if (preview)
+        args << QStringLiteral("--preview");
+    if (!modeName.isEmpty())
+        args << QStringLiteral("--mode") << modeName;
+    if (!message.isEmpty())
+        args << QStringLiteral("--message") << message;
+    if (timeoutMs > 0)
+        args << QStringLiteral("--timeout") << QString::number(timeoutMs);
+    return args;
+}
+
+} // namespace
+
+void Pipeline::prewarmGlow(const Store &store, const AppConfig &config, const QString &voxBin) {
+    if (!config.borderGlow || voxBin.isEmpty())
+        return;
+#ifndef Q_OS_WIN
+    if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
+        && qEnvironmentVariableIsEmpty("DISPLAY")
+        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        return;
+#endif
+
+    QLocalSocket sock;
+    sock.connectToServer(store.glowSocketPath());
+    if (sock.waitForConnected(25)) {
+        sock.disconnectFromServer();
+        return;
+    }
+
+    startDetachedHidden(voxBin, buildGlowArgs(config, QStringLiteral("hidden")));
+}
+
+void Pipeline::shutdownGlow(const Store &store) {
+    QLocalSocket sock;
+    sock.connectToServer(store.glowSocketPath());
+    if (sock.waitForConnected(30)) {
+        sock.write("{\"phase\":\"shutdown\"}\n");
+        sock.flush();
+        sock.waitForBytesWritten(30);
+        sock.disconnectFromServer();
+    }
+}
+
 void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
                             const QString &state, const QString &modeName,
                             const QString &message, int timeoutMs, bool preview) {
@@ -1877,7 +1937,8 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     QLocalSocket sock;
     sock.connectToServer(store.glowSocketPath());
     if (sock.waitForConnected(40)) {
-        QFile::remove(desiredPath);
+        if (QFile::exists(desiredPath))
+            QFile::remove(desiredPath);
         sock.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + "\n");
         sock.flush();
         sock.waitForBytesWritten(40);
@@ -1900,24 +1961,9 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     }
 
     if (!voxBin.isEmpty()) {
-        QFile::remove(desiredPath);
-        QStringList args{QStringLiteral("glow"),
-                         QStringLiteral("--phase"), state,
-                         QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2),
-                         QStringLiteral("--inset"), QString::number(qBound(0.0, config.glowInset, 40.0), 'f', 1),
-                         QStringLiteral("--corner"), QString::number(qBound(0.0, config.glowCornerRadius, 120.0), 'f', 1),
-                         QStringLiteral("--border-scale"), QString::number(qBound(0.30, config.glowBorderScale, 1.30), 'f', 2),
-                         QStringLiteral("--orbit-speed"), QString::number(qBound(0.05, config.glowOrbitSpeed, 1.50), 'f', 2),
-                         QStringLiteral("--fade-ms"), QString::number(qBound(200, config.glowFadeMs, 2500))};
-        if (preview)
-            args << QStringLiteral("--preview");
-        if (!modeName.isEmpty())
-            args << QStringLiteral("--mode") << modeName;
-        if (!message.isEmpty())
-            args << QStringLiteral("--message") << message;
-        if (timeoutMs > 0)
-            args << QStringLiteral("--timeout") << QString::number(timeoutMs);
-        startDetachedHidden(voxBin, args);
+        if (QFile::exists(desiredPath))
+            QFile::remove(desiredPath);
+        startDetachedHidden(voxBin, buildGlowArgs(config, state, modeName, message, timeoutMs, preview));
     }
 }
 
@@ -2200,6 +2246,15 @@ bool Pipeline::startDetachedHidden(const QString &program, const QStringList &ar
     QString finalProg = program;
     QStringList finalArgs = args;
     configureSubprocess(&proc, finalProg, finalArgs);
+    proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *cpArgs) {
+        cpArgs->flags |= CREATE_NO_WINDOW;
+        cpArgs->inheritHandles = false;
+        if (cpArgs->startupInfo)
+            cpArgs->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+    });
+    proc.setStandardInputFile(QProcess::nullDevice());
+    proc.setStandardOutputFile(QProcess::nullDevice());
+    proc.setStandardErrorFile(QProcess::nullDevice());
     proc.setProgram(finalProg);
     proc.setArguments(finalArgs);
     return proc.startDetached(pid);

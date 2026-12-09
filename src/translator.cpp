@@ -13,8 +13,12 @@
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
+#ifdef Q_OS_WIN
       m_catalogDirectory(catalogDirectory),
       m_useSystemFallback(languageFile.isEmpty()) {
+#else
+      m_catalogDirectory(catalogDirectory) {
+#endif
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });

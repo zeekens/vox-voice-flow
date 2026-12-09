@@ -273,8 +273,13 @@ int runGlowOverlay(int argc, char *argv[]) {
 #else
     view.setFlags(Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
 #endif
+#ifdef Q_OS_WIN
+    view.setPersistentSceneGraph(true);
+    view.setPersistentGraphics(true);
+#else
     view.setPersistentSceneGraph(false);
     view.setPersistentGraphics(false);
+#endif
     QObject::connect(&translator, &Translator::changed, view.engine(), &QQmlEngine::retranslate);
 
 #ifdef VOX_HAS_LAYERSHELL
@@ -335,7 +340,7 @@ int runGlowOverlay(int argc, char *argv[]) {
             QScreen *scr = QGuiApplication::screenAt(QCursor::pos());
             if (!scr)
                 scr = QGuiApplication::primaryScreen();
-            if (scr)
+            if (scr && view.geometry() != scr->geometry())
                 view.setGeometry(scr->geometry());
         }
 #endif
@@ -345,10 +350,15 @@ int runGlowOverlay(int argc, char *argv[]) {
         if (!screenshotMode) {
             if (HWND hwnd = reinterpret_cast<HWND>(view.winId())) {
                 const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
-                                  ex | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                const LONG_PTR wanted = WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                if ((ex & wanted) != wanted) {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | wanted);
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                } else {
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
         }
 #endif
@@ -357,13 +367,42 @@ int runGlowOverlay(int argc, char *argv[]) {
     if (screenshotMode)
         view.resize(1280, 720);
 
-    if (screenshotMode || initialPhase != QLatin1String("hidden"))
+    if (screenshotMode || initialPhase != QLatin1String("hidden")) {
         showOverlayWindow();
+    }
+#ifdef Q_OS_WIN
+    else if (!screenshotMode) {
+        // Pre-warm the layered HWND and D3D11 swapchain at opacity 0 so first dictation needs zero cold start.
+        auto warmConn = std::make_shared<QMetaObject::Connection>();
+        *warmConn = QObject::connect(&view, &QQuickWindow::frameSwapped, &app, [&view, &controller, warmConn]() {
+            QObject::disconnect(*warmConn);
+            if (controller.phase() == QLatin1String("hidden") && view.isVisible())
+                view.hide();
+        });
+        showOverlayWindow();
+        QTimer::singleShot(1500, &app, [&view, &controller, warmConn]() {
+            QObject::disconnect(*warmConn);
+            if (controller.phase() == QLatin1String("hidden") && view.isVisible())
+                view.hide();
+        });
+    }
+#endif
 
     QTimer idleExitTimer;
     idleExitTimer.setSingleShot(true);
     idleExitTimer.setInterval(idleTimeoutMs);
-    QObject::connect(&idleExitTimer, &QTimer::timeout, &app, &QCoreApplication::quit);
+    QObject::connect(&idleExitTimer, &QTimer::timeout, &app, [&]() {
+#ifdef Q_OS_WIN
+        QLocalSocket guiProbe;
+        guiProbe.connectToServer(store.socketPath());
+        if (guiProbe.waitForConnected(40)) {
+            guiProbe.disconnectFromServer();
+            idleExitTimer.start();
+            return;
+        }
+#endif
+        app.quit();
+    });
 
     QTimer safetyTimer;
     safetyTimer.setSingleShot(true);
@@ -379,7 +418,9 @@ int runGlowOverlay(int argc, char *argv[]) {
         safetyTimer.stop();
         if (view.isVisible()) {
             view.hide();
+#ifndef Q_OS_WIN
             view.releaseResources();
+#endif
         }
         if (!screenshotMode)
             idleExitTimer.start();
@@ -424,6 +465,11 @@ int runGlowOverlay(int argc, char *argv[]) {
             controller.setGlowFadeMs(fadeMs);
         if (!mode.isEmpty())
             controller.setModeName(mode);
+
+        if (cmd == QLatin1String("shutdown")) {
+            app.quit();
+            return;
+        }
 
         if (cmd == QLatin1String("hide")) {
             autoHideTimer.stop();

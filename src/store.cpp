@@ -171,6 +171,18 @@ QString Store::glowSocketPath() const {
 #endif
 }
 
+const QStringList &Store::allowedPttKeys() {
+    static const QStringList keys{
+        QStringLiteral("rwin"),  QStringLiteral("apps"),   QStringLiteral("rctrl"), QStringLiteral("ralt"),
+        QStringLiteral("capslock"), QStringLiteral("mouse4"), QStringLiteral("mouse5"), QStringLiteral("mouse3"),
+        QStringLiteral("f13"),   QStringLiteral("f14"),    QStringLiteral("f15"),   QStringLiteral("f16"),
+        QStringLiteral("f17"),   QStringLiteral("f18"),    QStringLiteral("f19"),   QStringLiteral("f20"),
+        QStringLiteral("f21"),   QStringLiteral("f22"),    QStringLiteral("f23"),   QStringLiteral("f24"),
+        QStringLiteral("none"),
+    };
+    return keys;
+}
+
 QList<Mode> Store::defaultModes() {
     return {
         {QStringLiteral("clean"),
@@ -318,12 +330,14 @@ AppConfig Store::loadConfig() const {
     if (obj.contains(QStringLiteral("pttKey"))) {
         config.pttKey = sanitizeBackend(
             obj.value(QStringLiteral("pttKey")).toString(config.pttKey).trimmed().toLower(),
-            {QStringLiteral("rwin"), QStringLiteral("apps"), QStringLiteral("rctrl"), QStringLiteral("ralt"),
-             QStringLiteral("f13"), QStringLiteral("f14"), QStringLiteral("f15"), QStringLiteral("f16"),
-             QStringLiteral("f17"), QStringLiteral("f18"), QStringLiteral("f19"), QStringLiteral("f20"),
-             QStringLiteral("f21"), QStringLiteral("f22"), QStringLiteral("f23"), QStringLiteral("f24"),
-             QStringLiteral("none")},
+            allowedPttKeys(),
             QStringLiteral("rwin"));
+    }
+    if (obj.contains(QStringLiteral("pttKey2"))) {
+        config.pttKey2 = sanitizeBackend(
+            obj.value(QStringLiteral("pttKey2")).toString(config.pttKey2).trimmed().toLower(),
+            allowedPttKeys(),
+            QStringLiteral("none"));
     }
     if (obj.contains(QStringLiteral("launchAtStartup")))
         config.launchAtStartup = obj.value(QStringLiteral("launchAtStartup")).toBool(false);
@@ -399,6 +413,7 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("glowOrbitSpeed"), qBound(0.05, config.glowOrbitSpeed, 1.50));
     obj.insert(QStringLiteral("glowFadeMs"), qBound(200, config.glowFadeMs, 2500));
     obj.insert(QStringLiteral("pttKey"), config.pttKey);
+    obj.insert(QStringLiteral("pttKey2"), config.pttKey2);
     obj.insert(QStringLiteral("launchAtStartup"), config.launchAtStartup);
 
     QJsonArray modesArray;

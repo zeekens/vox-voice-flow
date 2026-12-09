@@ -117,9 +117,10 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         emit elapsedSecondsChanged();
         m_elapsedTimer.start();
         setStatus(true, false, QStringLiteral("recording"), activeModeName());
-        if (isVoxGuiExecutable())
+        if (isVoxGuiExecutable() && !m_glowListeningSent)
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                    QStringLiteral("listening"), activeModeName());
+        m_glowListeningSent = false;
         if (m_config.notifyOnEvents && !m_config.borderGlow) {
             const QString body = QStringLiteral("Listening (%1)...").arg(activeModeName());
             emit notificationRequested(QStringLiteral("Vox"), body, 0);
@@ -131,6 +132,7 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         m_elapsedTimer.stop();
         m_silenceWatchTimer.stop();
         m_waitingForSilence = false;
+        m_glowListeningSent = false;
         if (!m_activeWavPath.isEmpty())
             QFile::remove(m_activeWavPath);
         m_activeWavPath.clear();
@@ -154,6 +156,7 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
         m_elapsedTimer.stop();
         m_silenceWatchTimer.stop();
         m_waitingForSilence = false;
+        m_glowListeningSent = false;
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
         if (isVoxGuiExecutable())
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
@@ -377,6 +380,7 @@ QVariantList Backend::replacements() const {
 void Backend::toggleRecording() {
     if (m_recording) {
         setStatus(false, true, QStringLiteral("transcribing"), m_config.transcriptionBackend);
+        m_glowListeningSent = false;
         m_pipeline.stopRecording();
         return;
     }
@@ -390,15 +394,28 @@ void Backend::toggleRecording() {
 
     m_activeWavPath = m_store.runtimeDir() + QStringLiteral("/vox-gui-")
                       + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".wav");
+    if (isVoxGuiExecutable() && m_config.borderGlow) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               QStringLiteral("listening"), activeModeName());
+        m_glowListeningSent = true;
+    } else {
+        m_glowListeningSent = false;
+    }
     m_pipeline.startRecording(m_activeWavPath);
     if (m_pipeline.tools().agy == QLatin1String("agy") && !m_pipeline.tools().workerSocketPath.isEmpty())
         Pipeline::ensureWarmWorker(m_store, m_config, QCoreApplication::applicationFilePath());
+}
+
+void Backend::prewarmGlow() {
+    if (isVoxGuiExecutable() && m_config.borderGlow)
+        Pipeline::prewarmGlow(m_store, m_config, QCoreApplication::applicationFilePath());
 }
 
 void Backend::cancelOperation() {
     m_elapsedTimer.stop();
     m_silenceWatchTimer.stop();
     m_waitingForSilence = false;
+    m_glowListeningSent = false;
     m_pipeline.cancel();
     if (!m_activeWavPath.isEmpty()) {
         QFile::remove(m_activeWavPath);
@@ -637,6 +654,8 @@ void Backend::setBorderGlow(bool enabled) {
             Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
                                    QStringLiteral("hide"));
         }
+    } else if (isVoxGuiExecutable()) {
+        prewarmGlow();
     }
     emit configChanged();
 }
@@ -1185,10 +1204,20 @@ void Backend::handleIpcCommand(const QString &command) {
 
 QString Backend::shortcutHint() const {
 #ifdef Q_OS_WIN
-    const QString ptt = WinHotkeys::displayLabelForKey(m_config.pttKey);
-    if (m_config.pttKey == QLatin1String("none"))
+    QStringList ptts;
+    if (m_config.pttKey != QLatin1String("none")) {
+        const QString primary = WinHotkeys::displayLabelForKey(m_config.pttKey);
+        if (!primary.isEmpty())
+            ptts << primary;
+    }
+    if (m_config.pttKey2 != QLatin1String("none")) {
+        const QString secondary = WinHotkeys::displayLabelForKey(m_config.pttKey2);
+        if (!secondary.isEmpty() && !ptts.contains(secondary))
+            ptts << secondary;
+    }
+    if (ptts.isEmpty())
         return QStringLiteral("Ctrl+Alt+Space");
-    return QStringLiteral("%1 (hold) / Ctrl+Alt+Space").arg(ptt);
+    return QStringLiteral("%1 (hold) / Ctrl+Alt+Space").arg(ptts.join(QStringLiteral(" / ")));
 #else
     return QStringLiteral("Right Cmd / Right Option / Alt+Space");
 #endif
@@ -1196,15 +1225,18 @@ QString Backend::shortcutHint() const {
 
 void Backend::setPttKey(const QString &key) {
     const QString cleaned = key.trimmed().toLower();
-    const QStringList allowed{QStringLiteral("rwin"), QStringLiteral("apps"), QStringLiteral("rctrl"),
-                              QStringLiteral("ralt"), QStringLiteral("f13"), QStringLiteral("f14"),
-                              QStringLiteral("f15"), QStringLiteral("f16"), QStringLiteral("f17"),
-                              QStringLiteral("f18"), QStringLiteral("f19"), QStringLiteral("f20"),
-                              QStringLiteral("f21"), QStringLiteral("f22"), QStringLiteral("f23"),
-                              QStringLiteral("f24"), QStringLiteral("none")};
-    if (!allowed.contains(cleaned) || m_config.pttKey == cleaned)
+    if (!Store::allowedPttKeys().contains(cleaned) || m_config.pttKey == cleaned)
         return;
     m_config.pttKey = cleaned;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setPttKey2(const QString &key) {
+    const QString cleaned = key.trimmed().toLower();
+    if (!Store::allowedPttKeys().contains(cleaned) || m_config.pttKey2 == cleaned)
+        return;
+    m_config.pttKey2 = cleaned;
     persistConfig();
     emit configChanged();
 }

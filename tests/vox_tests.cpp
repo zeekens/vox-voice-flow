@@ -1632,14 +1632,17 @@ private slots:
         Store store(dir.path() + "/cfg", dir.path() + "/data", dir.path() + "/run");
         AppConfig cfg = Store::defaultConfig();
         QCOMPARE(cfg.pttKey, QStringLiteral("rwin"));
+        QCOMPARE(cfg.pttKey2, QStringLiteral("none"));
         QCOMPARE(cfg.launchAtStartup, false);
 
         cfg.pttKey = QStringLiteral("apps");
+        cfg.pttKey2 = QStringLiteral("mouse4");
         cfg.launchAtStartup = true;
         QVERIFY(store.saveConfig(cfg));
 
         const AppConfig reloaded = store.loadConfig();
         QCOMPARE(reloaded.pttKey, QStringLiteral("apps"));
+        QCOMPARE(reloaded.pttKey2, QStringLiteral("mouse4"));
         QCOMPARE(reloaded.launchAtStartup, true);
     }
 
@@ -1649,11 +1652,21 @@ private slots:
         QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("apps")), 0x5Du);
         QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("rctrl")), 0xA3u);
         QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("ralt")), 0xA5u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("capslock")), 0x14u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("mouse3")), 0x04u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("mouse4")), 0x05u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("mouse5")), 0x06u);
         QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("f13")), 0x7Cu);
         QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("f24")), 0x87u);
         QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("none")), 0u);
         QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("rwin")), QStringLiteral("Right Win"));
         QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("apps")), QStringLiteral("Menu / Apps"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("capslock")), QStringLiteral("Caps Lock"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse3")), QStringLiteral("Mouse 3 (Middle)"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse4")), QStringLiteral("Mouse 4 (Back)"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse5")), QStringLiteral("Mouse 5 (Forward)"));
+        QVERIFY(WinHotkeys::isMouseButtonKey(QStringLiteral("mouse4")));
+        QVERIFY(!WinHotkeys::isMouseButtonKey(QStringLiteral("capslock")));
     }
 #endif
 

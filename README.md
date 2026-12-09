@@ -53,3 +53,18 @@ vox glow                # Show border glow overlay
 ./bin/test -V
 cmake --install build --prefix ~/.local
 ```
+
+## Windows Support
+
+Vox runs natively on Windows 10/11 (Qt 6.8+ MSVC + D3D11) without MSYS/WSL at runtime:
+
+- **Global shortcuts & tray**: primary + optional secondary hold-to-talk push-to-talk keys (`rwin`, `apps`, `rctrl`, `ralt`, `capslock`, `mouse4`, `mouse5`, `mouse3`, `f13`–`f24`, or `none`) via **Settings → Push-to-talk key / Second push-to-talk key** (or `vox set ptt-key <key>` / `vox set ptt-key-2 <key>`), **Ctrl+Alt+Space** to toggle recording, **Win+Alt+V** to open/focus Vox, and a system tray menu with optional sign-in autostart (`vox set launch-at-startup true`).
+- **Native integration**: in-process WASAPI `QAudioSource` capture, DPAPI-encrypted stored API keys, pre-warmed D3D11 QRhi storm overlay (`SUBSYSTEM:WINDOWS` binary with parent-console attach for CLI commands), and `SendInput` auto-paste.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File bin\build.ps1
+powershell -ExecutionPolicy Bypass -File bin\test.ps1
+powershell -ExecutionPolicy Bypass -File bin\package.ps1
+# Run packaged desktop app:
+dist\vox\vox.exe
+```

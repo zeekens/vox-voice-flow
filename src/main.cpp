@@ -3,13 +3,13 @@
 #include <QtGlobal>
 #ifdef Q_OS_WIN
 #include <QApplication>
+#include <cstdio>
 #include <windows.h>
 #include "winhotkeys.h"
 #include "wintray.h"
 #else
 #include <QGuiApplication>
 #endif
-#include <QCloseEvent>
 #include <QIcon>
 #include <QKeySequence>
 #include <QLocalSocket>
@@ -27,22 +27,42 @@
 #include "theme.h"
 #include "translator.h"
 
+#ifdef Q_OS_WIN
+namespace {
+
+void attachParentConsoleIfNeeded() {
+    const bool outRedirected = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_UNKNOWN;
+    const bool errRedirected = GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_UNKNOWN;
+    const bool inRedirected = GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_UNKNOWN;
+    if (outRedirected && errRedirected && inRedirected)
+        return;
+    if (!AttachConsole(ATTACH_PARENT_PROCESS))
+        return;
+    FILE *dummy = nullptr;
+    if (!outRedirected)
+        freopen_s(&dummy, "CONOUT$", "w", stdout);
+    if (!errRedirected)
+        freopen_s(&dummy, "CONOUT$", "w", stderr);
+    if (!inRedirected)
+        freopen_s(&dummy, "CONIN$", "r", stdin);
+}
+
+} // namespace
+#endif
+
 int main(int argc, char *argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("glow"))
         return runGlowOverlay(argc, argv);
 
-    if (isCliInvocation(argc, argv))
+    if (isCliInvocation(argc, argv)) {
+#ifdef Q_OS_WIN
+        attachParentConsoleIfNeeded();
+#endif
         return runCli(argc, argv);
+    }
 
 #ifdef Q_OS_WIN
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
-    if (shot.isEmpty()) {
-        DWORD pids[2]{};
-        if (GetConsoleProcessList(pids, 2) == 1) {
-            if (HWND consoleWin = GetConsoleWindow())
-                ShowWindow(consoleWin, SW_HIDE);
-        }
-    }
     QApplication app(argc, argv);
 #else
     QGuiApplication app(argc, argv);
@@ -111,9 +131,9 @@ int main(int argc, char *argv[]) {
     WinHotkeys hotkeys;
     WinTray *tray = nullptr;
     if (shot.isEmpty()) {
-        hotkeys.install(backend.pttKey());
+        hotkeys.install(backend.pttKey(), backend.pttKey2());
         QObject::connect(&backend, &Backend::configChanged, &hotkeys, [&hotkeys, &backend]() {
-            hotkeys.setPttKey(backend.pttKey());
+            hotkeys.setPttKeys(backend.pttKey(), backend.pttKey2());
         });
         QObject::connect(&hotkeys, &WinHotkeys::pttPressed, &backend, [&backend]() {
             backend.handleHotkeyCommand(QStringLiteral("start"));
@@ -136,6 +156,8 @@ int main(int argc, char *argv[]) {
                 mainWindow->setProperty("minimizeToTrayOnClose", true);
             }
         }
+        QTimer::singleShot(300, &app, [&backend]() { backend.prewarmGlow(); });
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, []() { Pipeline::shutdownGlow(Store()); });
     }
 #endif
 

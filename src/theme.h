@@ -61,8 +61,8 @@ private:
     QTimer m_roundingTimeout;
     QLocalSocket m_events;
     QTimer m_reconnect;
-    bool m_useWindowsTheme = false;
 #ifdef Q_OS_WIN
+    bool m_useWindowsTheme = false;
     class NativeEventFilter;
     NativeEventFilter *m_nativeFilter = nullptr;
 #endif

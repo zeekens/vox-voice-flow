@@ -97,8 +97,8 @@ Item {
 
         Behavior on opacity {
             NumberAnimation {
-                duration: root.isHidden ? glow.glowFadeMs : 220
-                easing.type: Easing.InOutSine
+                duration: root.isHidden ? glow.glowFadeMs : 80
+                easing.type: root.isHidden ? Easing.InOutSine : Easing.OutCubic
             }
         }
 

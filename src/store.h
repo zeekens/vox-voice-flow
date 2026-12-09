@@ -79,6 +79,7 @@ struct AppConfig {
     double glowOrbitSpeed = 0.30;
     int glowFadeMs = 1000;
     QString pttKey = QStringLiteral("rwin");
+    QString pttKey2 = QStringLiteral("none");
     bool launchAtStartup = false;
     QList<Mode> modes;
     QStringList vocabularyTerms;
@@ -122,6 +123,7 @@ public:
     static Mode findMode(const AppConfig &config, const QString &modeId);
     static QString applyReplacements(const QString &text, const QList<ReplacementRule> &rules);
     static QString slugifyModeId(const QString &name);
+    static const QStringList &allowedPttKeys();
 
 private:
     bool saveHistoryUnlocked(const QList<HistoryEntry> &entries, QString *error) const;

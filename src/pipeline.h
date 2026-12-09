@@ -89,6 +89,8 @@ public:
 
     // Warm worker, border glow, and detached CLI recording helpers.
     static void ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin);
+    static void prewarmGlow(const Store &store, const AppConfig &config, const QString &voxBin);
+    static void shutdownGlow(const Store &store);
     static void setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
                              const QString &state, const QString &modeName = {},
                              const QString &message = {}, int timeoutMs = 0, bool preview = false);

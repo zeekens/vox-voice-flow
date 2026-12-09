@@ -38,13 +38,13 @@ if ($ffmpegCmd) {
 }
 
 Write-Output "=== Smoke Check: --version ==="
-& $exeDst --version
+(& $exeDst --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== Smoke Check: status --json ==="
-& $exeDst status --json
+(& $exeDst status --json | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== Smoke Check: modes ==="
-& $exeDst modes
+(& $exeDst modes | Out-String).Trim()
 exit $LASTEXITCODE
