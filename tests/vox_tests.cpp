@@ -1320,9 +1320,7 @@ private slots:
                               QStringLiteral("gemini-3.8-flash"),
                               QStringLiteral("gemini-3.7-flash"),
                               QStringLiteral("gemini-4-hydrogen"),
-                              QStringLiteral("gemini-4-neon"),
-                              QStringLiteral("gemini-3.1-pro-preview"),
-                              QStringLiteral("gemini-2.5-pro")}));
+                              QStringLiteral("gemini-4-neon")}));
 
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-3.5-transcribe"))
                     .contains(QStringLiteral("$2.00")));

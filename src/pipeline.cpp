@@ -2206,8 +2206,6 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
             return 2;
         if (lower.startsWith(QStringLiteral("gemini-4-")))
             return 3;
-        if (lower.contains(QStringLiteral("pro")))
-            return 4;
         return 10;
     };
 
@@ -2236,7 +2234,7 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
             || lower.contains(QStringLiteral("-image")) || lower.contains(QStringLiteral("nano-banana"))
             || lower.contains(QStringLiteral("omni")) || lower.contains(QStringLiteral("robotics"))
             || lower.contains(QStringLiteral("computer-use")) || lower.contains(QStringLiteral("customtools"))
-            || lower.contains(QStringLiteral("argon")))
+            || lower.contains(QStringLiteral("argon")) || lower.contains(QStringLiteral("-pro")))
             continue;
 
         const QJsonArray methods = m.value(QStringLiteral("supportedGenerationMethods")).toArray();
@@ -2268,7 +2266,7 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
     }
 
     QStringList models;
-    for (int fam : {0, 1, 2, 3, 4, 10}) {
+    for (int fam : {0, 1, 2, 3, 10}) {
         const QList<Candidate> &raw = buckets[fam];
         if (raw.isEmpty())
             continue;
