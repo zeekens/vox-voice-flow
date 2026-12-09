@@ -1,5 +1,6 @@
 #include "pipeline.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -12,6 +13,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QThread>
 #include <QTimer>
@@ -21,6 +23,15 @@
 #include <cerrno>
 #include <cmath>
 #include <csignal>
+#include <cstring>
+
+#ifdef Q_OS_WIN
+#include <QAudioDevice>
+#include <QAudioFormat>
+#include <QMediaDevices>
+#include <io.h>
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -100,6 +111,149 @@ QString extractGeminiResponseText(const QJsonObject &obj) {
     return chunks.join(QString());
 }
 
+#ifdef Q_OS_WIN
+QByteArray makeWavHeader(quint32 sampleRate, quint16 channels, quint16 bitsPerSample, quint32 dataBytes) {
+    QByteArray hdr(44, '\0');
+    auto *p = reinterpret_cast<uchar *>(hdr.data());
+    std::memcpy(p, "RIFF", 4);
+    qToLittleEndian<quint32>(36u + dataBytes, p + 4);
+    std::memcpy(p + 8, "WAVEfmt ", 8);
+    qToLittleEndian<quint32>(16u, p + 16);
+    qToLittleEndian<quint16>(1u, p + 20);
+    qToLittleEndian<quint16>(channels, p + 22);
+    qToLittleEndian<quint32>(sampleRate, p + 24);
+    const quint32 byteRate = sampleRate * channels * (bitsPerSample / 8u);
+    const quint16 blockAlign = static_cast<quint16>(channels * (bitsPerSample / 8u));
+    qToLittleEndian<quint32>(byteRate, p + 28);
+    qToLittleEndian<quint16>(blockAlign, p + 32);
+    qToLittleEndian<quint16>(bitsPerSample, p + 34);
+    std::memcpy(p + 36, "data", 4);
+    qToLittleEndian<quint32>(dataBytes, p + 40);
+    return hdr;
+}
+
+bool setWinClipboardText(const QString &text) {
+    const std::wstring wide = text.toStdWString();
+    const SIZE_T bytes = (wide.size() + 1) * sizeof(wchar_t);
+    bool opened = false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        Sleep(10);
+    }
+    if (!opened)
+        return false;
+
+    EmptyClipboard();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hMem) {
+        CloseClipboard();
+        return false;
+    }
+    void *dst = GlobalLock(hMem);
+    if (!dst) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    std::memcpy(dst, wide.c_str(), bytes);
+    GlobalUnlock(hMem);
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+void sendWinPasteShortcut() {
+    HWND fg = GetForegroundWindow();
+    QString className;
+    QString exeName;
+    if (fg) {
+        wchar_t cls[256]{};
+        if (GetClassNameW(fg, cls, 256) > 0)
+            className = QString::fromWCharArray(cls);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        if (pid != 0) {
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (hProc) {
+                wchar_t path[MAX_PATH]{};
+                DWORD len = MAX_PATH;
+                if (QueryFullProcessImageNameW(hProc, 0, path, &len))
+                    exeName = QFileInfo(QString::fromWCharArray(path, static_cast<int>(len))).fileName();
+                CloseHandle(hProc);
+            }
+        }
+    }
+
+    const bool useCtrlShiftV = Pipeline::isTerminalWindowClass(className, exeName);
+    QList<INPUT> inputs;
+    auto pushKey = [&inputs](WORD vk, bool up, bool extended = false) {
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = vk;
+        in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        in.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
+        inputs.append(in);
+    };
+
+    const struct {
+        WORD vk;
+        bool ext;
+    } modifiers[] = {
+        {VK_LSHIFT, false}, {VK_RSHIFT, false}, {VK_LCONTROL, false}, {VK_RCONTROL, true},
+        {VK_LMENU, false},  {VK_RMENU, true},   {VK_LWIN, true},      {VK_RWIN, true},
+    };
+    for (const auto &mod : modifiers) {
+        if (GetAsyncKeyState(mod.vk) & 0x8000)
+            pushKey(mod.vk, true, mod.ext);
+    }
+
+    pushKey(VK_LCONTROL, false);
+    if (useCtrlShiftV)
+        pushKey(VK_LSHIFT, false);
+    pushKey('V', false);
+    pushKey('V', true);
+    if (useCtrlShiftV)
+        pushKey(VK_LSHIFT, true);
+    pushKey(VK_LCONTROL, true);
+
+    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+}
+
+QString queryProcessCommandLineWin(HANDLE hProc) {
+    using NtQueryInformationProcessFn = LONG(NTAPI *)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static auto ntQuery = reinterpret_cast<NtQueryInformationProcessFn>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+    if (!ntQuery)
+        return {};
+    struct UnicodeString {
+        USHORT Length;
+        USHORT MaximumLength;
+        PWSTR Buffer;
+    };
+    QByteArray buf(4096, '\0');
+    ULONG needed = 0;
+    LONG status = ntQuery(hProc, 60 /* ProcessCommandLineInformation */, buf.data(),
+                          static_cast<ULONG>(buf.size()), &needed);
+    if (status == static_cast<LONG>(0xC0000004L) && needed > static_cast<ULONG>(buf.size()) && needed <= 65536) {
+        buf.resize(static_cast<qsizetype>(needed));
+        status = ntQuery(hProc, 60, buf.data(), needed, &needed);
+    }
+    if (status < 0)
+        return {};
+    const auto *us = reinterpret_cast<const UnicodeString *>(buf.constData());
+    if (!us->Buffer || us->Length == 0)
+        return {};
+    return QString::fromWCharArray(us->Buffer, us->Length / sizeof(wchar_t));
+}
+#endif
+
 } // namespace
 
 Pipeline::Pipeline(const ToolPaths &tools, QObject *parent)
@@ -111,6 +265,10 @@ Pipeline::~Pipeline() {
 }
 
 bool Pipeline::isRecording() const {
+#ifdef Q_OS_WIN
+    if (m_audioSource)
+        return true;
+#endif
     return m_recordProcess && m_recordProcess->state() != QProcess::NotRunning;
 }
 
@@ -132,6 +290,96 @@ void Pipeline::startRecording(const QString &wavPath) {
     m_recordingWavPath = wavPath;
     m_recordingStartedMs = QDateTime::currentMSecsSinceEpoch();
 
+#ifdef Q_OS_WIN
+    const QAudioDevice device = QMediaDevices::defaultAudioInput();
+    if (device.isNull()) {
+        emit recordingFailed(QStringLiteral("No audio input device found."));
+        return;
+    }
+
+    QAudioFormat format;
+    format.setSampleRate(16000);
+    format.setChannelCount(1);
+    format.setSampleFormat(QAudioFormat::Int16);
+
+    auto *file = new QFile(wavPath, this);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        const QString err = file->errorString();
+        delete file;
+        emit recordingFailed(QStringLiteral("Failed to open WAV file for recording: ") + err);
+        return;
+    }
+    const QByteArray hdr = makeWavHeader(16000, 1, 16, 0);
+    if (file->write(hdr) != hdr.size()) {
+        const QString err = file->errorString();
+        file->close();
+        QFile::remove(wavPath);
+        delete file;
+        emit recordingFailed(QStringLiteral("Failed to write WAV header: ") + err);
+        return;
+    }
+    file->flush();
+    m_wavFile = file;
+    m_wavDataBytes = 0;
+
+    auto *audio = new QAudioSource(device, format, this);
+    m_audioSource = audio;
+    connect(audio, &QAudioSource::stateChanged, this, [this, audio](QAudio::State state) {
+        if (audio != m_audioSource)
+            return;
+        if (state == QAudio::StoppedState && !m_stoppingRecording && audio->error() != QAudio::NoError) {
+            const int errCode = static_cast<int>(audio->error());
+            m_audioSource = nullptr;
+            m_audioIo = nullptr;
+            audio->deleteLater();
+            if (m_wavFile) {
+                m_wavFile->close();
+                QFile::remove(m_recordingWavPath);
+                m_wavFile->deleteLater();
+                m_wavFile = nullptr;
+            }
+            emit recordingFailed(QStringLiteral("Audio capture stopped unexpectedly (error %1).").arg(errCode));
+        }
+    });
+
+    m_audioIo = audio->start();
+    if (!m_audioIo || audio->error() != QAudio::NoError) {
+        const int errCode = static_cast<int>(audio->error());
+        m_audioSource = nullptr;
+        m_audioIo = nullptr;
+        audio->deleteLater();
+        m_wavFile->close();
+        QFile::remove(wavPath);
+        m_wavFile->deleteLater();
+        m_wavFile = nullptr;
+        emit recordingFailed(QStringLiteral("Failed to start audio capture (error %1).").arg(errCode));
+        return;
+    }
+
+    auto pendingFlush = std::make_shared<qint64>(0);
+    connect(m_audioIo, &QIODevice::readyRead, this, [this, pendingFlush]() {
+        if (!m_audioIo || !m_wavFile)
+            return;
+        const QByteArray chunk = m_audioIo->readAll();
+        if (chunk.isEmpty())
+            return;
+        const qint64 written = m_wavFile->write(chunk);
+        if (written > 0) {
+            m_wavDataBytes += written;
+            *pendingFlush += written;
+            if (*pendingFlush >= 4096) {
+                *pendingFlush = 0;
+                m_wavFile->flush();
+                const int fd = m_wavFile->handle();
+                if (fd >= 0)
+                    FlushFileBuffers(reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
+            }
+        }
+    });
+
+    emit recordingStarted();
+    return;
+#else
     auto *proc = new QProcess(this);
     m_recordProcess = proc;
     proc->setProcessChannelMode(QProcess::MergedChannels);
@@ -185,9 +433,39 @@ void Pipeline::startRecording(const QString &wavPath) {
                 {QStringLiteral("--latency"), QStringLiteral("20ms"), QStringLiteral("--format"), QStringLiteral("s16"),
                  QStringLiteral("--rate"), QStringLiteral("16000"), QStringLiteral("--channels"), QStringLiteral("1"),
                  wavPath});
+#endif
 }
 
 void Pipeline::stopRecording() {
+#ifdef Q_OS_WIN
+    if (!m_audioSource || m_stoppingRecording)
+        return;
+    m_stoppingRecording = true;
+    QPointer<QAudioSource> guard(m_audioSource);
+    QTimer::singleShot(kStopTailGraceMs, this, [this, guard]() {
+        if (!guard || guard != m_audioSource)
+            return;
+        if (m_audioIo && m_wavFile) {
+            const QByteArray tail = m_audioIo->readAll();
+            if (!tail.isEmpty()) {
+                const qint64 written = m_wavFile->write(tail);
+                if (written > 0)
+                    m_wavDataBytes += written;
+            }
+        }
+        guard->stop();
+        m_audioSource = nullptr;
+        m_audioIo = nullptr;
+        guard->deleteLater();
+
+        const QString path = m_recordingWavPath;
+        const int duration = static_cast<int>(
+            qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - m_recordingStartedMs));
+        m_stoppingRecording = false;
+        finishWindowsRecording(path, duration);
+    });
+    return;
+#else
     if (!m_recordProcess || m_recordProcess->state() == QProcess::NotRunning || m_stoppingRecording)
         return;
 
@@ -208,10 +486,52 @@ void Pipeline::stopRecording() {
                 guard->kill();
         });
     });
+#endif
 }
+
+#ifdef Q_OS_WIN
+void Pipeline::finishWindowsRecording(const QString &wavPath, int durationMs) {
+    if (m_wavFile) {
+        const quint32 dataBytes = static_cast<quint32>(qMax<qint64>(0, m_wavDataBytes));
+        const QByteArray hdr = makeWavHeader(16000, 1, 16, dataBytes);
+        m_wavFile->seek(0);
+        m_wavFile->write(hdr);
+        m_wavFile->flush();
+        m_wavFile->close();
+        m_wavFile->deleteLater();
+        m_wavFile = nullptr;
+    }
+    m_wavDataBytes = 0;
+
+    const QFileInfo wavInfo(wavPath);
+    if (!wavInfo.exists() || wavInfo.size() <= kMinWavBytes) {
+        emit recordingFailed(QStringLiteral("No audio was recorded."));
+        return;
+    }
+    emit recordingStopped(wavPath, durationMs);
+}
+#endif
 
 void Pipeline::cancel() {
     ++m_jobGeneration;
+#ifdef Q_OS_WIN
+    if (m_audioSource) {
+        m_stoppingRecording = false;
+        QAudioSource *audio = m_audioSource;
+        m_audioSource = nullptr;
+        m_audioIo = nullptr;
+        disconnect(audio, nullptr, this, nullptr);
+        audio->stop();
+        audio->deleteLater();
+    }
+    if (m_wavFile) {
+        m_wavFile->close();
+        QFile::remove(m_recordingWavPath);
+        m_wavFile->deleteLater();
+        m_wavFile = nullptr;
+    }
+    m_wavDataBytes = 0;
+#endif
     if (m_recordProcess) {
         m_stoppingRecording = false;
         QProcess *proc = m_recordProcess;
@@ -333,9 +653,13 @@ void Pipeline::startStage1() {
                                     && wavInfo.size() > kCompressMinWavBytes
                                     && !m_tools.ffmpeg.isEmpty();
         if (shouldCompress) {
-            const QString outDir = !m_tools.workerSocketPath.isEmpty()
-                                       ? QFileInfo(m_tools.workerSocketPath).absolutePath()
-                                       : wavInfo.absolutePath();
+            const QString outDir = !m_tools.workerRuntimeDir.isEmpty()
+                                       ? m_tools.workerRuntimeDir
+                                       : ((!m_tools.workerSocketPath.isEmpty()
+                                           && (m_tools.workerSocketPath.contains('/')
+                                               || m_tools.workerSocketPath.contains('\\')))
+                                              ? QFileInfo(m_tools.workerSocketPath).absolutePath()
+                                              : wavInfo.absolutePath());
             QDir().mkpath(outDir);
             const QString mp3Path = outDir + QStringLiteral("/vox-oai-")
                                     + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".mp3");
@@ -371,11 +695,13 @@ void Pipeline::startStage1() {
                             runStage1OpenAi(m_job->wavPath, apiKey, twoStage);
                         }
                     });
-            ff->start(m_tools.ffmpeg,
-                      {QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
-                       QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libmp3lame"),
-                       QStringLiteral("-b:a"), QStringLiteral("32k"), QStringLiteral("-ac"), QStringLiteral("1"),
-                       QStringLiteral("-ar"), QStringLiteral("16000"), mp3Path});
+            QString ffProg = m_tools.ffmpeg;
+            QStringList ffArgs{QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+                               QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libmp3lame"),
+                               QStringLiteral("-b:a"), QStringLiteral("32k"), QStringLiteral("-ac"), QStringLiteral("1"),
+                               QStringLiteral("-ar"), QStringLiteral("16000"), mp3Path};
+            configureSubprocess(ff, ffProg, ffArgs);
+            ff->start(ffProg, ffArgs);
             attachProcessTimeout(ff, kFfmpegTimeoutMs, [this, mp3Path, apiKey, twoStage]() {
                 QFile::remove(mp3Path);
                 if (m_job) {
@@ -411,9 +737,13 @@ void Pipeline::startStage1() {
                                     && wavInfo.size() > kCompressMinWavBytes
                                     && !m_tools.ffmpeg.isEmpty();
         if (shouldCompress) {
-            const QString outDir = !m_tools.workerSocketPath.isEmpty()
-                                       ? QFileInfo(m_tools.workerSocketPath).absolutePath()
-                                       : wavInfo.absolutePath();
+            const QString outDir = !m_tools.workerRuntimeDir.isEmpty()
+                                       ? m_tools.workerRuntimeDir
+                                       : ((!m_tools.workerSocketPath.isEmpty()
+                                           && (m_tools.workerSocketPath.contains('/')
+                                               || m_tools.workerSocketPath.contains('\\')))
+                                              ? QFileInfo(m_tools.workerSocketPath).absolutePath()
+                                              : wavInfo.absolutePath());
             QDir().mkpath(outDir);
             const QString oggPath = outDir + QStringLiteral("/vox-comp-")
                                     + QUuid::createUuid().toString(QUuid::Id128).left(8) + QStringLiteral(".ogg");
@@ -449,11 +779,13 @@ void Pipeline::startStage1() {
                             launchStage1(m_job->wavPath);
                         }
                     });
-            ff->start(m_tools.ffmpeg,
-                      {QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
-                       QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libopus"),
-                       QStringLiteral("-b:a"), QStringLiteral("24k"), QStringLiteral("-application"),
-                       QStringLiteral("voip"), oggPath});
+            QString ffProg = m_tools.ffmpeg;
+            QStringList ffArgs{QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+                               QStringLiteral("-i"), m_job->wavPath, QStringLiteral("-c:a"), QStringLiteral("libopus"),
+                               QStringLiteral("-b:a"), QStringLiteral("24k"), QStringLiteral("-application"),
+                               QStringLiteral("voip"), oggPath};
+            configureSubprocess(ff, ffProg, ffArgs);
+            ff->start(ffProg, ffArgs);
             attachProcessTimeout(ff, kFfmpegTimeoutMs, [this, oggPath, launchStage1]() {
                 QFile::remove(oggPath);
                 if (m_job) {
@@ -485,6 +817,17 @@ void Pipeline::startStage1() {
             return;
         }
         QString cmd = tmpl;
+#ifdef Q_OS_WIN
+        QString winQuoted = QDir::toNativeSeparators(m_job->wavPath);
+        winQuoted.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        winQuoted = QLatin1Char('"') + winQuoted + QLatin1Char('"');
+        if (cmd.contains(QStringLiteral("{audio}")))
+            cmd.replace(QStringLiteral("{audio}"), winQuoted);
+        else
+            cmd += QLatin1Char(' ') + winQuoted;
+        program = QStringLiteral("cmd.exe");
+        args << QStringLiteral("/d") << QStringLiteral("/c") << cmd;
+#else
         const QString quoted = shellQuote(m_job->wavPath);
         if (cmd.contains(QStringLiteral("{audio}")))
             cmd.replace(QStringLiteral("{audio}"), quoted);
@@ -492,6 +835,7 @@ void Pipeline::startStage1() {
             cmd += QLatin1Char(' ') + quoted;
         program = QStringLiteral("/bin/sh");
         args << QStringLiteral("-c") << cmd;
+#endif
     } else {
         proc->deleteLater();
         m_activeProcess = nullptr;
@@ -540,6 +884,7 @@ void Pipeline::startStage1() {
                     finishWithText(text);
             });
 
+    configureSubprocess(proc, program, args);
     proc->start(program, args);
     proc->closeWriteChannel();
     attachProcessTimeout(proc, kSubprocessTimeoutMs, [this, program]() {
@@ -842,7 +1187,11 @@ void Pipeline::startStage2() {
              << QStringLiteral("-C") << m_job->tempDir->path();
         if (!m_job->config.codexModel.trimmed().isEmpty())
             args << QStringLiteral("-m") << m_job->config.codexModel.trimmed();
+#ifdef Q_OS_WIN
+        args << QStringLiteral("-");
+#else
         args << prompt;
+#endif
     } else {
         proc->deleteLater();
         m_activeProcess = nullptr;
@@ -909,7 +1258,11 @@ void Pipeline::startStage2() {
                 finishWithText(output);
             });
 
+    configureSubprocess(proc, program, args);
     proc->start(program, args);
+#ifdef Q_OS_WIN
+    proc->write(prompt.toUtf8());
+#endif
     proc->closeWriteChannel();
     attachProcessTimeout(proc, kSubprocessTimeoutMs, [this, program]() {
         failJob(QStringLiteral("%1 timed out.").arg(program));
@@ -982,12 +1335,29 @@ void Pipeline::runAgyViaWorkerOrDirect(
     if (!m_job)
         return;
 
-    const QString sockDir = m_tools.workerSocketPath.isEmpty()
-                                ? QString()
-                                : QFileInfo(m_tools.workerSocketPath).absolutePath();
+    const QString sockDir = !m_tools.workerRuntimeDir.isEmpty()
+                                ? m_tools.workerRuntimeDir
+                                : ((!m_tools.workerSocketPath.isEmpty()
+                                    && (m_tools.workerSocketPath.contains(QLatin1Char('/'))
+                                        || m_tools.workerSocketPath.contains(QLatin1Char('\\'))))
+                                       ? QFileInfo(m_tools.workerSocketPath).absolutePath()
+                                       : QString());
+    auto pathUnderDir = [](const QString &filePath, const QString &dirPath) -> bool {
+        if (dirPath.isEmpty())
+            return false;
+        const QString cleanFile = QDir::cleanPath(QFileInfo(filePath).absoluteFilePath());
+        QString cleanDir = QDir::cleanPath(QFileInfo(dirPath).absoluteFilePath());
+        if (!cleanDir.endsWith(QLatin1Char('/')))
+            cleanDir.append(QLatin1Char('/'));
+#ifdef Q_OS_WIN
+        return cleanFile.startsWith(cleanDir, Qt::CaseInsensitive);
+#else
+        return cleanFile.startsWith(cleanDir);
+#endif
+    };
     const bool audioAccessible = audioPath.isEmpty()
-                                 || (!sockDir.isEmpty() && audioPath.startsWith(sockDir + QLatin1Char('/')))
-                                 || audioPath.startsWith(QStringLiteral("/tmp/"));
+                                 || pathUnderDir(audioPath, sockDir)
+                                 || pathUnderDir(audioPath, QDir::tempPath());
 
     if (m_tools.workerSocketPath.isEmpty() || !audioAccessible) {
         runDirectAgy(prompt, audioPath, std::move(onDone));
@@ -1154,7 +1524,9 @@ void Pipeline::runDirectAgy(
                 onDone(true, QString::fromUtf8(stdOut), {}, {});
             });
 
-    proc->start(m_tools.agy, args);
+    QString agyProg = m_tools.agy;
+    configureSubprocess(proc, agyProg, args);
+    proc->start(agyProg, args);
     proc->closeWriteChannel();
     attachProcessTimeout(proc, kSubprocessTimeoutMs, [onDone, prog = m_tools.agy]() {
         onDone(false, {}, QStringLiteral("%1 timed out.").arg(prog), {});
@@ -1290,13 +1662,6 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
     cleanupDelivery();
 
     const quint64 gen = m_jobGeneration;
-    auto *copyProc = new QProcess(this);
-    m_deliveryProcess = copyProc;
-    // wl-copy forks a background process that inherits stdout/stderr; redirect
-    // them to null so finished() fires as soon as wl-copy forks.
-    copyProc->setStandardOutputFile(QProcess::nullDevice());
-    copyProc->setStandardErrorFile(QProcess::nullDevice());
-
     auto doneOnce = std::make_shared<bool>(false);
     auto complete = [this, gen, doneOnce, onDone]() {
         if (*doneOnce || gen != m_jobGeneration)
@@ -1305,6 +1670,38 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
         if (onDone)
             onDone();
     };
+
+#ifdef Q_OS_WIN
+    // Preserve unit-test mocks when tests override m_tools.wlCopy to a custom script path.
+    if (m_tools.wlCopy == QLatin1String("wl-copy")) {
+        if (!setWinClipboardText(text) || !autoPaste) {
+            complete();
+            return;
+        }
+        auto *delayTimer = new QTimer(this);
+        delayTimer->setSingleShot(true);
+        delayTimer->setInterval(80);
+        m_deliveryTimer = delayTimer;
+        connect(delayTimer, &QTimer::timeout, this, [this, gen, delayTimer, complete]() {
+            if (m_deliveryTimer == delayTimer)
+                m_deliveryTimer.clear();
+            delayTimer->deleteLater();
+            if (gen != m_jobGeneration)
+                return;
+            sendWinPasteShortcut();
+            complete();
+        });
+        delayTimer->start();
+        return;
+    }
+#endif
+
+    auto *copyProc = new QProcess(this);
+    m_deliveryProcess = copyProc;
+    // wl-copy forks a background process that inherits stdout/stderr; redirect
+    // them to null so finished() fires as soon as wl-copy forks.
+    copyProc->setStandardOutputFile(QProcess::nullDevice());
+    copyProc->setStandardErrorFile(QProcess::nullDevice());
 
     const bool hasHyprland = m_tools.forceHyprlandPaste || qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE");
 
@@ -1361,7 +1758,10 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
                         pasteProc->deleteLater();
                         complete();
                     });
-            pasteProc->start(m_tools.hyprctl, {QStringLiteral("dispatch"), QStringLiteral("o.universal_paste")});
+            QString pasteProg = m_tools.hyprctl;
+            QStringList pasteArgs{QStringLiteral("dispatch"), QStringLiteral("o.universal_paste")};
+            configureSubprocess(pasteProc, pasteProg, pasteArgs);
+            pasteProc->start(pasteProg, pasteArgs);
         });
         delayTimer->start();
     };
@@ -1410,16 +1810,25 @@ void Pipeline::deliverText(const QString &text, bool autoPaste, std::function<vo
                 complete();
             });
 
-    copyProc->start(m_tools.wlCopy, {});
+    QString copyProg = m_tools.wlCopy;
+    QStringList copyArgs;
+    configureSubprocess(copyProc, copyProg, copyArgs);
+    copyProc->start(copyProg, copyArgs);
 }
 
 void Pipeline::sendNotification(const QString &title, const QString &body, int timeoutMs) const {
+#ifdef Q_OS_WIN
+    Q_UNUSED(title);
+    Q_UNUSED(body);
+    Q_UNUSED(timeoutMs);
+#else
     QStringList args;
     args << QStringLiteral("-a") << QStringLiteral("Vox")
          << QStringLiteral("-r") << QStringLiteral("94821")
          << QStringLiteral("-t") << QString::number(timeoutMs)
          << title << body;
     QProcess::startDetached(m_tools.notifySend, args);
+#endif
 }
 
 void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, const QString &voxBin) {
@@ -1435,7 +1844,63 @@ void Pipeline::ensureWarmWorker(const Store &store, const AppConfig &config, con
         probe.disconnectFromServer();
         return;
     }
-    QProcess::startDetached(voxBin, {QStringLiteral("worker")});
+    startDetachedHidden(voxBin, {QStringLiteral("worker")});
+}
+
+namespace {
+
+QStringList buildGlowArgs(const AppConfig &config, const QString &state, const QString &modeName = {},
+                          const QString &message = {}, int timeoutMs = 0, bool preview = false) {
+    QStringList args{QStringLiteral("glow"),
+                     QStringLiteral("--phase"), state,
+                     QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2),
+                     QStringLiteral("--inset"), QString::number(qBound(0.0, config.glowInset, 40.0), 'f', 1),
+                     QStringLiteral("--corner"), QString::number(qBound(0.0, config.glowCornerRadius, 120.0), 'f', 1),
+                     QStringLiteral("--border-scale"), QString::number(qBound(0.30, config.glowBorderScale, 1.30), 'f', 2),
+                     QStringLiteral("--orbit-speed"), QString::number(qBound(0.05, config.glowOrbitSpeed, 1.50), 'f', 2),
+                     QStringLiteral("--fade-ms"), QString::number(qBound(200, config.glowFadeMs, 2500))};
+    if (preview)
+        args << QStringLiteral("--preview");
+    if (!modeName.isEmpty())
+        args << QStringLiteral("--mode") << modeName;
+    if (!message.isEmpty())
+        args << QStringLiteral("--message") << message;
+    if (timeoutMs > 0)
+        args << QStringLiteral("--timeout") << QString::number(timeoutMs);
+    return args;
+}
+
+} // namespace
+
+void Pipeline::prewarmGlow(const Store &store, const AppConfig &config, const QString &voxBin) {
+    if (!config.borderGlow || voxBin.isEmpty())
+        return;
+#ifndef Q_OS_WIN
+    if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
+        && qEnvironmentVariableIsEmpty("DISPLAY")
+        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        return;
+#endif
+
+    QLocalSocket sock;
+    sock.connectToServer(store.glowSocketPath());
+    if (sock.waitForConnected(25)) {
+        sock.disconnectFromServer();
+        return;
+    }
+
+    startDetachedHidden(voxBin, buildGlowArgs(config, QStringLiteral("hidden")));
+}
+
+void Pipeline::shutdownGlow(const Store &store) {
+    QLocalSocket sock;
+    sock.connectToServer(store.glowSocketPath());
+    if (sock.waitForConnected(30)) {
+        sock.write("{\"phase\":\"shutdown\"}\n");
+        sock.flush();
+        sock.waitForBytesWritten(30);
+        sock.disconnectFromServer();
+    }
 }
 
 void Pipeline::setGlowState(const Store &store, const AppConfig &config, const QString &voxBin,
@@ -1443,10 +1908,12 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
                             const QString &message, int timeoutMs, bool preview) {
     if (!config.borderGlow && state != QLatin1String("hide") && !preview)
         return;
+#ifndef Q_OS_WIN
     if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
         && qEnvironmentVariableIsEmpty("DISPLAY")
         && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         return;
+#endif
 
     QJsonObject req;
     req.insert(QStringLiteral("phase"), state);
@@ -1465,12 +1932,13 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     if (timeoutMs > 0)
         req.insert(QStringLiteral("timeoutMs"), timeoutMs);
 
-    const QString desiredPath = store.glowSocketPath() + QStringLiteral(".desired");
+    const QString desiredPath = store.glowDesiredPath();
 
     QLocalSocket sock;
     sock.connectToServer(store.glowSocketPath());
     if (sock.waitForConnected(40)) {
-        QFile::remove(desiredPath);
+        if (QFile::exists(desiredPath))
+            QFile::remove(desiredPath);
         sock.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + "\n");
         sock.flush();
         sock.waitForBytesWritten(40);
@@ -1493,24 +1961,9 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
     }
 
     if (!voxBin.isEmpty()) {
-        QFile::remove(desiredPath);
-        QStringList args{QStringLiteral("glow"),
-                         QStringLiteral("--phase"), state,
-                         QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2),
-                         QStringLiteral("--inset"), QString::number(qBound(0.0, config.glowInset, 40.0), 'f', 1),
-                         QStringLiteral("--corner"), QString::number(qBound(0.0, config.glowCornerRadius, 120.0), 'f', 1),
-                         QStringLiteral("--border-scale"), QString::number(qBound(0.30, config.glowBorderScale, 1.30), 'f', 2),
-                         QStringLiteral("--orbit-speed"), QString::number(qBound(0.05, config.glowOrbitSpeed, 1.50), 'f', 2),
-                         QStringLiteral("--fade-ms"), QString::number(qBound(200, config.glowFadeMs, 2500))};
-        if (preview)
-            args << QStringLiteral("--preview");
-        if (!modeName.isEmpty())
-            args << QStringLiteral("--mode") << modeName;
-        if (!message.isEmpty())
-            args << QStringLiteral("--message") << message;
-        if (timeoutMs > 0)
-            args << QStringLiteral("--timeout") << QString::number(timeoutMs);
-        QProcess::startDetached(voxBin, args);
+        if (QFile::exists(desiredPath))
+            QFile::remove(desiredPath);
+        startDetachedHidden(voxBin, buildGlowArgs(config, state, modeName, message, timeoutMs, preview));
     }
 }
 
@@ -1564,14 +2017,37 @@ void Pipeline::clearRecordingState(const QString &statePath) {
 bool Pipeline::isProcessAlive(qint64 pid) {
     if (pid <= 0)
         return false;
+#ifdef Q_OS_WIN
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!hProc)
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    DWORD exitCode = 0;
+    const BOOL ok = GetExitCodeProcess(hProc, &exitCode);
+    CloseHandle(hProc);
+    return ok && exitCode == STILL_ACTIVE;
+#else
     if (::kill(static_cast<pid_t>(pid), 0) == 0)
         return true;
     return errno == EPERM;
+#endif
 }
 
 bool Pipeline::isRecordingProcessAlive(const RecordingState &state) {
     if (!state.valid() || !isProcessAlive(state.pid))
         return false;
+#ifdef Q_OS_WIN
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(state.pid));
+    if (!hProc)
+        return false;
+    const QString cmdLine = queryProcessCommandLineWin(hProc);
+    CloseHandle(hProc);
+    if (cmdLine.isEmpty())
+        return false;
+    const QString cleanCmd = QDir::fromNativeSeparators(cmdLine);
+    const QString cleanWav = QDir::fromNativeSeparators(state.wavPath);
+    return cleanCmd.contains(cleanWav, Qt::CaseInsensitive)
+           || cleanCmd.contains(state.wavPath, Qt::CaseInsensitive);
+#else
     QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(state.pid));
     if (cmdline.open(QIODevice::ReadOnly)) {
         const QByteArray raw = cmdline.readAll();
@@ -1579,6 +2055,7 @@ bool Pipeline::isRecordingProcessAlive(const RecordingState &state) {
             return false;
     }
     return true;
+#endif
 }
 
 bool Pipeline::startDetachedRecording(const QString &statePath, const QString &wavPath, const QString &pwRecordBin,
@@ -1587,11 +2064,21 @@ bool Pipeline::startDetachedRecording(const QString &statePath, const QString &w
     QFile::remove(wavPath);
 
     qint64 pid = 0;
+#ifdef Q_OS_WIN
+    const QString recProgram = (pwRecordBin == QLatin1String("pw-record") || pwRecordBin.isEmpty())
+                                   ? QCoreApplication::applicationFilePath()
+                                   : pwRecordBin;
+    const QStringList recArgs = (pwRecordBin == QLatin1String("pw-record") || pwRecordBin.isEmpty())
+                                    ? QStringList{QStringLiteral("--headless-rec"), wavPath}
+                                    : QStringList{wavPath};
+    const bool ok = startDetachedHidden(recProgram, recArgs, &pid);
+#else
     const bool ok = QProcess::startDetached(
         pwRecordBin,
         {QStringLiteral("--latency"), QStringLiteral("20ms"), QStringLiteral("--format"), QStringLiteral("s16"),
          QStringLiteral("--rate"), QStringLiteral("16000"), QStringLiteral("--channels"), QStringLiteral("1"), wavPath},
         QString(), &pid);
+#endif
     if (!ok || pid <= 0) {
         if (error)
             *error = QStringLiteral("Failed to launch ") + pwRecordBin;
@@ -1603,10 +2090,18 @@ bool Pipeline::startDetachedRecording(const QString &statePath, const QString &w
     state.wavPath = wavPath;
     state.startedAtMs = QDateTime::currentMSecsSinceEpoch();
     if (!writeRecordingState(statePath, state, error)) {
+#ifdef Q_OS_WIN
+        HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+        if (hProc) {
+            TerminateProcess(hProc, 1);
+            CloseHandle(hProc);
+        }
+#else
         ::kill(static_cast<pid_t>(pid), SIGTERM);
         QThread::msleep(50);
         if (isProcessAlive(pid))
             ::kill(static_cast<pid_t>(pid), SIGKILL);
+#endif
         QFile::remove(wavPath);
         return false;
     }
@@ -1629,9 +2124,37 @@ bool Pipeline::stopDetachedRecorder(qint64 pid, QString *error) {
         return false;
     }
 
-    // Brief grace delay so the final spoken syllables flush through PipeWire.
+    // Brief grace delay so the final spoken syllables flush through the audio backend.
     QThread::msleep(kStopTailGraceMs);
 
+#ifdef Q_OS_WIN
+    {
+        QLocalSocket stopSock;
+        stopSock.connectToServer(headlessRecStopPipeName(pid));
+        if (stopSock.waitForConnected(250)) {
+            stopSock.write("stop\n");
+            stopSock.flush();
+            stopSock.waitForBytesWritten(250);
+            stopSock.disconnectFromServer();
+        }
+    }
+
+    for (int i = 0; i < 75; ++i) {
+        if (!isProcessAlive(pid))
+            return true;
+        QThread::msleep(20);
+    }
+
+    HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (!hProc) {
+        if (error)
+            *error = QStringLiteral("Failed to signal recorder process.");
+        return false;
+    }
+    TerminateProcess(hProc, 1);
+    CloseHandle(hProc);
+    return true;
+#else
     if (::kill(static_cast<pid_t>(pid), SIGINT) != 0) {
         if (error)
             *error = QStringLiteral("Failed to signal recorder process.");
@@ -1653,6 +2176,95 @@ bool Pipeline::stopDetachedRecorder(qint64 pid, QString *error) {
 
     ::kill(static_cast<pid_t>(pid), SIGKILL);
     return true;
+#endif
+}
+
+bool Pipeline::isTerminalWindowClass(const QString &className, const QString &exeName) {
+    const QString cls = className.trimmed().toLower();
+    if (cls == QLatin1String("cascadia_hosting_window_class")
+        || cls == QLatin1String("consolewindowclass")
+        || cls == QLatin1String("mintty")
+        || cls == QLatin1String("org.wezfurlong.wezterm")
+        || cls == QLatin1String("alacritty")
+        || cls == QLatin1String("ghostty"))
+        return true;
+
+    const QString exe = exeName.trimmed().toLower();
+    return exe == QLatin1String("windowsterminal.exe")
+           || exe == QLatin1String("wt.exe")
+           || exe == QLatin1String("wezterm-gui.exe")
+           || exe == QLatin1String("alacritty.exe")
+           || exe == QLatin1String("mintty.exe")
+           || exe == QLatin1String("ghostty.exe");
+}
+
+void Pipeline::configureSubprocess(QProcess *proc, QString &program, QStringList &args) {
+#ifdef Q_OS_WIN
+    if (proc) {
+        proc->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *cpArgs) {
+            cpArgs->flags |= CREATE_NO_WINDOW;
+        });
+    }
+    const QFileInfo progInfo(program);
+    if (progInfo.isRelative() && !program.contains(QLatin1Char('/')) && !program.contains(QLatin1Char('\\'))) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        const QStringList candidates = {
+            appDir + QLatin1Char('/') + program + QStringLiteral(".exe"),
+            appDir + QLatin1Char('/') + program,
+        };
+        bool foundLocal = false;
+        for (const QString &cand : candidates) {
+            if (QFileInfo::exists(cand)) {
+                program = cand;
+                foundLocal = true;
+                break;
+            }
+        }
+        if (!foundLocal) {
+            const QString found = QStandardPaths::findExecutable(program);
+            if (!found.isEmpty())
+                program = found;
+        }
+    }
+    const QString lower = program.toLower();
+    if (lower.endsWith(QLatin1String(".cmd")) || lower.endsWith(QLatin1String(".bat"))) {
+        QStringList wrapped{QStringLiteral("/d"), QStringLiteral("/c"), QDir::toNativeSeparators(program)};
+        wrapped.append(args);
+        args = wrapped;
+        program = QStringLiteral("cmd.exe");
+    }
+#else
+    Q_UNUSED(proc);
+    Q_UNUSED(program);
+    Q_UNUSED(args);
+#endif
+}
+
+bool Pipeline::startDetachedHidden(const QString &program, const QStringList &args, qint64 *pid) {
+#ifdef Q_OS_WIN
+    QProcess proc;
+    QString finalProg = program;
+    QStringList finalArgs = args;
+    configureSubprocess(&proc, finalProg, finalArgs);
+    proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *cpArgs) {
+        cpArgs->flags |= CREATE_NO_WINDOW;
+        cpArgs->inheritHandles = false;
+        if (cpArgs->startupInfo)
+            cpArgs->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+    });
+    proc.setStandardInputFile(QProcess::nullDevice());
+    proc.setStandardOutputFile(QProcess::nullDevice());
+    proc.setStandardErrorFile(QProcess::nullDevice());
+    proc.setProgram(finalProg);
+    proc.setArguments(finalArgs);
+    return proc.startDetached(pid);
+#else
+    return QProcess::startDetached(program, args, QString(), pid);
+#endif
+}
+
+QString Pipeline::headlessRecStopPipeName(qint64 pid) {
+    return QStringLiteral("vox-rec-stop-%1").arg(pid);
 }
 
 double Pipeline::wavTailRms(const QString &wavPath, int windowMs) {

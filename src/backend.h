@@ -47,6 +47,10 @@ class Backend : public QObject {
     Q_PROPERTY(int glowFadeMs READ glowFadeMs NOTIFY configChanged)
     Q_PROPERTY(bool glowPreviewActive READ glowPreviewActive NOTIFY glowPreviewChanged)
     Q_PROPERTY(QString glowPreviewPhase READ glowPreviewPhase NOTIFY glowPreviewChanged)
+    Q_PROPERTY(QString pttKey READ pttKey NOTIFY configChanged)
+    Q_PROPERTY(QString pttKey2 READ pttKey2 NOTIFY configChanged)
+    Q_PROPERTY(bool launchAtStartup READ launchAtStartup NOTIFY configChanged)
+    Q_PROPERTY(bool isWindows READ isWindows CONSTANT)
 
     Q_PROPERTY(QStringList openaiModels READ openaiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(bool probingOpenaiModels READ probingOpenaiModels NOTIFY modelProbeChanged)
@@ -66,7 +70,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList replacements READ replacements NOTIFY configChanged)
 
     Q_PROPERTY(int selectedHistoryIndex READ selectedHistoryIndex WRITE setSelectedHistoryIndex NOTIFY selectedHistoryIndexChanged)
-    Q_PROPERTY(QString shortcutHint READ shortcutHint CONSTANT)
+    Q_PROPERTY(QString shortcutHint READ shortcutHint NOTIFY configChanged)
     Q_PROPERTY(int historyCount READ historyCount NOTIFY historyChanged)
     Q_PROPERTY(int modeCount READ modeCount NOTIFY configChanged)
 
@@ -76,6 +80,7 @@ public:
 
     bool startIpcServer();
     void setHoldEventLoop(bool hold) { m_pipeline.setHoldEventLoop(hold); }
+    void prewarmGlow();
 
     bool recording() const { return m_recording; }
     bool busy() const { return m_busy; }
@@ -110,6 +115,16 @@ public:
     int glowFadeMs() const { return m_config.glowFadeMs; }
     bool glowPreviewActive() const { return m_glowPreviewActive; }
     QString glowPreviewPhase() const { return m_glowPreviewPhase; }
+    QString pttKey() const { return m_config.pttKey; }
+    QString pttKey2() const { return m_config.pttKey2; }
+    bool launchAtStartup() const { return m_config.launchAtStartup; }
+    bool isWindows() const {
+#ifdef Q_OS_WIN
+        return true;
+#else
+        return false;
+#endif
+    }
 
     QStringList openaiModels() const { return m_openaiModels; }
     bool probingOpenaiModels() const { return m_probingOpenaiModels; }
@@ -129,13 +144,14 @@ public:
     QVariantList replacements() const;
 
     int selectedHistoryIndex() const { return m_selectedHistoryIndex; }
-    QString shortcutHint() const { return QStringLiteral("Right Cmd / Right Option / Alt+Space"); }
+    QString shortcutHint() const;
     int historyCount() const { return static_cast<int>(m_history.size()); }
     int modeCount() const { return static_cast<int>(m_config.modes.size()); }
 
     Q_INVOKABLE void toggleRecording();
     Q_INVOKABLE void cancelOperation();
     Q_INVOKABLE void clearError();
+    void handleHotkeyCommand(const QString &command) { handleIpcCommand(command); }
 
     Q_INVOKABLE void selectMode(const QString &id);
     Q_INVOKABLE QString saveMode(const QString &id, const QString &name, const QString &prompt);
@@ -167,6 +183,9 @@ public:
     Q_INVOKABLE void setGlowPreviewPhase(const QString &phase);
     Q_INVOKABLE void pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
                                            double borderScale, double orbitSpeed, int fadeMs);
+    Q_INVOKABLE void setPttKey(const QString &key);
+    Q_INVOKABLE void setPttKey2(const QString &key);
+    Q_INVOKABLE void setLaunchAtStartup(bool enabled);
     Q_INVOKABLE void probeOpenaiModels(const QString &apiKeyInput = {}, const QString &baseUrlInput = {});
     Q_INVOKABLE void probeGeminiModels(const QString &apiKeyInput = {});
 
@@ -194,6 +213,7 @@ signals:
     void glowPreviewChanged();
     void modelProbeChanged();
     void raiseRequested();
+    void notificationRequested(const QString &title, const QString &body, int timeoutMs);
 
 private:
     void persistConfig();
@@ -234,6 +254,7 @@ private:
 
     bool m_glowPreviewActive = false;
     QString m_glowPreviewPhase = QStringLiteral("listening");
+    bool m_glowListeningSent = false;
 
     QNetworkAccessManager m_probeNam;
     QStringList m_openaiModels;

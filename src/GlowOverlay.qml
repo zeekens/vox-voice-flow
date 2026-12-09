@@ -97,8 +97,8 @@ Item {
 
         Behavior on opacity {
             NumberAnimation {
-                duration: root.isHidden ? glow.glowFadeMs : 220
-                easing.type: Easing.InOutSine
+                duration: root.isHidden ? glow.glowFadeMs : 80
+                easing.type: root.isHidden ? Easing.InOutSine : Easing.OutCubic
             }
         }
 
@@ -109,10 +109,34 @@ Item {
         }
 
         // Native GPU StormItem is parented into stormHost by runGlowOverlay().
+        // On Windows, render via QRhi/D3D11 ShaderEffect using compiled qsb shader.
         Item {
             id: stormHost
             objectName: "stormHost"
             anchors.fill: parent
+
+            ShaderEffect {
+                id: winStormShader
+                anchors.fill: parent
+                visible: Qt.platform.os === "windows" && overlayLayer.opacity > 0.001
+                fragmentShader: Qt.platform.os === "windows" ? "qrc:/shaders/storm.frag.qsb" : ""
+
+                property vector2d u_resolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+                property real u_dpr: 1.0
+                property real u_time: storm.elapsedTime
+                property real u_phase: storm.phaseMix
+                property real u_intensity: 1.0
+                property real u_lightningStrength: storm.lightningStrength
+                property real u_cloudExpand: storm.cloudExpand
+                property real u_borderEnergy: storm.borderEnergy
+                property real u_errorMix: storm.errorMix
+                property real u_previewBackdrop: storm.previewBackdrop ? 1.0 : 0.0
+                property real u_inset: storm.inset
+                property real u_cornerRadius: storm.cornerRadius
+                property real u_borderScale: storm.borderScale
+                property real u_orbitAngle: storm.orbitAngle
+                property real u_connectMix: storm.connectMix
+            }
         }
 
         // Center the status on the screen beneath the camera notch and top bar.

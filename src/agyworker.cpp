@@ -1,4 +1,5 @@
 #include "agyworker.h"
+#include "pipeline.h"
 
 #include <QDir>
 #include <QFile>
@@ -64,9 +65,16 @@ AgyWorker::~AgyWorker() {
 }
 
 bool AgyWorker::start(const QString &initialModel) {
-    QDir().mkpath(QFileInfo(m_socketPath).absolutePath());
+#ifdef Q_OS_WIN
+    const QString lockDir = m_runtimeDir;
+    const QString lockPath = m_runtimeDir + QStringLiteral("/vox-agy.lock");
+#else
+    const QString lockDir = QFileInfo(m_socketPath).absolutePath();
+    const QString lockPath = m_socketPath + QStringLiteral(".lock");
+#endif
+    QDir().mkpath(lockDir);
 
-    QLockFile lock(m_socketPath + QStringLiteral(".lock"));
+    QLockFile lock(lockPath);
     lock.setStaleLockTime(5000);
     if (!lock.tryLock(500))
         return false;
@@ -97,7 +105,9 @@ void AgyWorker::stop() {
     m_requestTimer.stop();
     if (m_server.isListening()) {
         m_server.close();
+#ifndef Q_OS_WIN
         QFile::remove(m_socketPath);
+#endif
     }
     if (m_activeClient) {
         replyAndClose(m_activeClient,
@@ -191,7 +201,11 @@ void AgyWorker::spawnAgy(const QString &model) {
          << QStringLiteral("--disable-slash-commands")
          << QStringLiteral("--dangerously-skip-permissions")
          << QStringLiteral("--add-dir") << m_runtimeDir
+#ifdef Q_OS_WIN
+         << QStringLiteral("--add-dir") << QDir::tempPath();
+#else
          << QStringLiteral("--add-dir") << QStringLiteral("/tmp");
+#endif
     if (!m_currentModel.isEmpty())
         args << QStringLiteral("--model") << m_currentModel;
 
@@ -263,7 +277,9 @@ void AgyWorker::spawnAgy(const QString &model) {
                 }
             });
 
-    proc->start(m_agyBin, args);
+    QString agyProg = m_agyBin;
+    Pipeline::configureSubprocess(proc, agyProg, args);
+    proc->start(agyProg, args);
 }
 
 void AgyWorker::killAgy() {

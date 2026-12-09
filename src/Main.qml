@@ -48,6 +48,37 @@ ApplicationWindow {
     property bool showOpenAiKey: false
     property bool showGeminiKey: false
     property bool showGlowCustom: false
+    property bool minimizeToTrayOnClose: false
+    readonly property var pttKeyModel: [
+        { value: "rwin", label: qsTr("Right Win") },
+        { value: "apps", label: qsTr("Menu / Apps") },
+        { value: "rctrl", label: qsTr("Right Ctrl") },
+        { value: "ralt", label: qsTr("Right Alt") },
+        { value: "capslock", label: "Caps Lock" },
+        { value: "mouse4", label: qsTr("Mouse 4 (Back)") },
+        { value: "mouse5", label: qsTr("Mouse 5 (Forward)") },
+        { value: "mouse3", label: qsTr("Mouse 3 (Middle)") },
+        { value: "f13", label: "F13" },
+        { value: "f14", label: "F14" },
+        { value: "f15", label: "F15" },
+        { value: "f16", label: "F16" },
+        { value: "f17", label: "F17" },
+        { value: "f18", label: "F18" },
+        { value: "f19", label: "F19" },
+        { value: "f20", label: "F20" },
+        { value: "f21", label: "F21" },
+        { value: "f22", label: "F22" },
+        { value: "f23", label: "F23" },
+        { value: "f24", label: "F24" },
+        { value: "none", label: qsTr("Disabled") }
+    ]
+
+    onClosing: function(close) {
+        if (minimizeToTrayOnClose) {
+            close.accepted = false
+            win.hide()
+        }
+    }
 
     function pushLiveGlow() {
         backend.pushGlowPreviewLive(
@@ -2335,12 +2366,82 @@ ApplicationWindow {
                                         }
                                     }
 
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.isWindows
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 160
+                                            text: qsTr("Push-to-talk key")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        ComboBox {
+                                            id: pttKeyCombo
+                                            objectName: "pttKeyCombo"
+                                            Layout.fillWidth: true
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "value"
+                                            model: win.pttKeyModel
+                                            currentIndex: {
+                                                for (let i = 0; i < win.pttKeyModel.length; ++i) {
+                                                    if (win.pttKeyModel[i].value === backend.pttKey)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: backend.setPttKey(currentValue)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.isWindows
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 160
+                                            text: qsTr("Second push-to-talk key")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        ComboBox {
+                                            id: pttKey2Combo
+                                            objectName: "pttKey2Combo"
+                                            Layout.fillWidth: true
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "value"
+                                            model: win.pttKeyModel
+                                            currentIndex: {
+                                                for (let i = 0; i < win.pttKeyModel.length; ++i) {
+                                                    if (win.pttKeyModel[i].value === backend.pttKey2)
+                                                        return i
+                                                }
+                                                return win.pttKeyModel.length - 1
+                                            }
+                                            onActivated: backend.setPttKey2(currentValue)
+                                        }
+                                    }
+
+                                    Switch {
+                                        visible: backend.isWindows
+                                        Layout.fillWidth: true
+                                        text: qsTr("Start Vox minimized to system tray on sign-in")
+                                        checked: backend.launchAtStartup
+                                        onToggled: backend.setLaunchAtStartup(checked)
+                                    }
+
                                     Label {
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap
                                         color: theme.colors.muted || theme.foreground
                                         font.pixelSize: 12
-                                        text: qsTr("Global Hyprland toggle: %1  •  Open Vox window: Super+Alt+V").arg(backend.shortcutHint)
+                                        text: backend.isWindows
+                                              ? qsTr("Global toggle: %1  •  Open Vox window: Win+Alt+V").arg(backend.shortcutHint)
+                                              : qsTr("Global Hyprland toggle: %1  •  Open Vox window: Super+Alt+V").arg(backend.shortcutHint)
                                     }
                                 }
                             }

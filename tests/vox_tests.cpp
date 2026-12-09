@@ -29,6 +29,11 @@
 #include "stormitem.h"
 #include "theme.h"
 #include "translator.h"
+#ifdef Q_OS_WIN
+#include "winhotkeys.h"
+#endif
+
+#include <QUuid>
 
 namespace {
 
@@ -41,6 +46,33 @@ bool writeExecutable(const QString &path, const QByteArray &contents) {
     if (!write(path, contents))
         return false;
     return QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
+QString makeTestPipeName(const QTemporaryDir &dir, const QString &name) {
+#ifdef Q_OS_WIN
+    Q_UNUSED(dir);
+    return QStringLiteral("vox-test-%1-%2").arg(name, QUuid::createUuid().toString(QUuid::Id128).left(8));
+#else
+    return dir.filePath(name);
+#endif
+}
+
+QString writePythonTool(const QString &basePath, const QByteArray &pyBodyWithoutShebang) {
+#ifdef Q_OS_WIN
+    const QString pyPath = basePath + QStringLiteral(".py");
+    const QString cmdPath = basePath + QStringLiteral(".cmd");
+    if (!write(pyPath, "# -*- coding: utf-8 -*-\n" + pyBodyWithoutShebang))
+        return {};
+    const QByteArray cmd = "@echo off\r\npython -X utf8 \"%~dp0"
+                           + QFileInfo(pyPath).fileName().toUtf8() + "\" %*\r\n";
+    if (!write(cmdPath, cmd))
+        return {};
+    return cmdPath;
+#else
+    if (!writeExecutable(basePath, "#!/usr/bin/env python3\n" + pyBodyWithoutShebang))
+        return {};
+    return basePath;
+#endif
 }
 
 int lines(const QString &path) {
@@ -77,11 +109,17 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
 
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
+#ifdef Q_OS_WIN
+    const QString command = directory + QStringLiteral("/hyprctl.cmd");
+    write(command, "@echo off\r\necho call>> \"%~dp0calls\"\r\ntype \"%~dp0response.json\"\r\n");
+    return command;
+#else
     const QString command = directory + "/hyprctl";
     write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
                        + "/response.json'\n");
     QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     return command;
+#endif
 }
 
 QJsonObject readCatalog(const QString &path) {
@@ -266,21 +304,29 @@ private slots:
         QVERIFY(write(wav, fakeWavBytes()));
 
         ToolPaths tools;
-        tools.agy = dir.filePath("agy");
-        tools.wlCopy = dir.filePath("wl-copy");
-        tools.hyprctl = dir.filePath("hyprctl");
+        tools.agy = writePythonTool(
+            dir.filePath("agy"),
+            "import sys\n"
+            "with open(r'" + dir.filePath("agy_args").toUtf8() + "', 'w', encoding='utf-8') as f:\n"
+            "    for a in sys.argv[1:]:\n"
+            "        f.write(a + '\\n')\n"
+            "sys.stdout.buffer.write('Hej super whisper på Omarchy!\\n'.encode('utf-8'))\n");
+        tools.wlCopy = writePythonTool(
+            dir.filePath("wl-copy"),
+            "import sys\n"
+            "data = sys.stdin.buffer.read()\n"
+            "with open(r'" + dir.filePath("clipboard.txt").toUtf8() + "', 'wb') as f:\n"
+            "    f.write(data)\n");
+        tools.hyprctl = writePythonTool(
+            dir.filePath("hyprctl"),
+            "import sys\n"
+            "with open(r'" + dir.filePath("hypr_calls").toUtf8() + "', 'w', encoding='utf-8') as f:\n"
+            "    f.write(' '.join(sys.argv[1:]) + '\\n')\n");
         tools.forceHyprlandPaste = true;
 
-        QVERIFY(writeExecutable(tools.agy,
-                                "#!/bin/bash\n"
-                                "printf '%s\\n' \"$@\" > '" + dir.path().toUtf8() + "/agy_args'\n"
-                                "echo 'Hej super whisper på Omarchy!'\n"));
-        QVERIFY(writeExecutable(tools.wlCopy,
-                                "#!/bin/bash\n"
-                                "cat > '" + dir.path().toUtf8() + "/clipboard.txt'\n"));
-        QVERIFY(writeExecutable(tools.hyprctl,
-                                "#!/bin/bash\n"
-                                "printf '%s\\n' \"$*\" > '" + dir.path().toUtf8() + "/hypr_calls'\n"));
+        QVERIFY(!tools.agy.isEmpty());
+        QVERIFY(!tools.wlCopy.isEmpty());
+        QVERIFY(!tools.hyprctl.isEmpty());
 
         Pipeline pipeline(tools);
         QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
@@ -315,22 +361,20 @@ private slots:
 
     void agyWorkerHandlesWarmupRequestsModelSwitchAndRecycle() {
         QTemporaryDir dir;
-        const QString fakeAgy = dir.filePath("agy");
-        const QString sockPath = dir.filePath("vox-agy.sock");
+        const QString sockPath = makeTestPipeName(dir, QStringLiteral("vox-agy.sock"));
         const QString spawnsLog = dir.filePath("spawns.log");
 
         // Fake stream-json agy script that logs each invocation's model, emits init,
         // replies READY on warmup, and echoes prompts back on subsequent turns.
-        QVERIFY(writeExecutable(
-            fakeAgy,
-            "#!/usr/bin/env python3\n"
+        const QString fakeAgy = writePythonTool(
+            dir.filePath("agy"),
             "import json, sys\n"
             "model = ''\n"
             "args = sys.argv[1:]\n"
             "for i, a in enumerate(args):\n"
             "    if a == '--model' and i + 1 < len(args):\n"
             "        model = args[i + 1]\n"
-            "with open('" + spawnsLog.toUtf8() + "', 'a') as f:\n"
+            "with open(r'" + spawnsLog.toUtf8() + "', 'a', encoding='utf-8') as f:\n"
             "    f.write(model + '\\n')\n"
             "print(json.dumps({'event': 'init', 'conversation_id': 'c1'}), flush=True)\n"
             "turn = 0\n"
@@ -345,7 +389,8 @@ private slots:
             "    else:\n"
             "        resp = f'[{model}:t{turn}] {content}'\n"
             "    turn += 1\n"
-            "    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': resp}}), flush=True)\n"));
+            "    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': resp}}), flush=True)\n");
+        QVERIFY(!fakeAgy.isEmpty());
 
         AgyWorker worker(sockPath, dir.path(), fakeAgy, 2, 60000);
         QVERIFY(worker.start("model-a"));
@@ -397,14 +442,12 @@ private slots:
         QTemporaryDir dir;
         const QString wav = dir.filePath("clip.wav");
         QVERIFY(write(wav, fakeWavBytes()));
-        const QString sockPath = dir.filePath("vox-agy.sock");
+        const QString sockPath = makeTestPipeName(dir, QStringLiteral("vox-agy.sock"));
         const QString directLog = dir.filePath("direct.log");
 
         // Fake agy supports both stream-json (for worker) and --print (for direct fallback).
-        const QString fakeAgy = dir.filePath("agy");
-        QVERIFY(writeExecutable(
-            fakeAgy,
-            "#!/usr/bin/env python3\n"
+        const QString fakeAgy = writePythonTool(
+            dir.filePath("agy"),
             "import json, sys\n"
             "args = sys.argv[1:]\n"
             "if '--input-format' in args:\n"
@@ -416,9 +459,10 @@ private slots:
             "        t += 1\n"
             "        print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': resp}}), flush=True)\n"
             "else:\n"
-            "    with open('" + directLog.toUtf8() + "', 'a') as f:\n"
+            "    with open(r'" + directLog.toUtf8() + "', 'a', encoding='utf-8') as f:\n"
             "        f.write('direct\\n')\n"
-            "    print('from-direct-agy')\n"));
+            "    print('from-direct-agy')\n");
+        QVERIFY(!fakeAgy.isEmpty());
 
         AgyWorker worker(sockPath, dir.path(), fakeAgy, 8, 60000);
         QVERIFY(worker.start("gemini-4-hydrogen-low"));
@@ -427,6 +471,7 @@ private slots:
         ToolPaths tools;
         tools.agy = fakeAgy;
         tools.workerSocketPath = sockPath;
+        tools.workerRuntimeDir = dir.path();
 
         Pipeline pipeline(tools);
         QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
@@ -460,21 +505,25 @@ private slots:
         QVERIFY(write(wav, bigWav));
 
         ToolPaths tools;
-        tools.ffmpeg = dir.filePath("ffmpeg");
-        tools.agy = dir.filePath("agy");
-        tools.workerSocketPath = dir.filePath("missing-worker.sock");
+        tools.ffmpeg = writePythonTool(
+            dir.filePath("ffmpeg"),
+            "import sys\n"
+            "with open(r'" + dir.filePath("ffmpeg_args").toUtf8() + "', 'w', encoding='utf-8') as f:\n"
+            "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "with open(sys.argv[-1], 'wb') as out:\n"
+            "    out.write(b'OggSfakeopusdata')\n");
+        tools.agy = writePythonTool(
+            dir.filePath("agy"),
+            "import sys\n"
+            "with open(r'" + dir.filePath("agy_args").toUtf8() + "', 'w', encoding='utf-8') as f:\n"
+            "    for a in sys.argv[1:]:\n"
+            "        f.write(a + '\\n')\n"
+            "print('Compressed transcription.')\n");
+        tools.workerSocketPath = makeTestPipeName(dir, QStringLiteral("missing-worker.sock"));
+        tools.workerRuntimeDir = dir.path();
 
-        QVERIFY(writeExecutable(
-            tools.ffmpeg,
-            "#!/bin/bash\n"
-            "printf '%s\\n' \"$*\" > '" + dir.path().toUtf8() + "/ffmpeg_args'\n"
-            "out=\"${@: -1}\"\n"
-            "printf 'OggSfakeopusdata' > \"$out\"\n"));
-        QVERIFY(writeExecutable(
-            tools.agy,
-            "#!/bin/bash\n"
-            "printf '%s\\n' \"$@\" > '" + dir.path().toUtf8() + "/agy_args'\n"
-            "echo 'Compressed transcription.'\n"));
+        QVERIFY(!tools.ffmpeg.isEmpty());
+        QVERIFY(!tools.agy.isEmpty());
 
         Pipeline pipeline(tools);
         QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
@@ -516,8 +565,18 @@ private slots:
 
         const QFileInfo info(store.configPath());
         QVERIFY(info.exists());
+#ifdef Q_OS_WIN
+        {
+            QFile rawCfg(store.configPath());
+            QVERIFY(rawCfg.open(QIODevice::ReadOnly));
+            const QByteArray rawBytes = rawCfg.readAll();
+            QVERIFY(rawBytes.contains("dpapi:"));
+            QVERIFY(!rawBytes.contains("sk-test-secret-123"));
+        }
+#else
         QCOMPARE(info.permissions() & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther),
                  QFileDevice::Permissions());
+#endif
 
         const AppConfig reloaded = store.loadConfig();
         QCOMPARE(reloaded.transcriptionBackend, QString("openai"));
@@ -611,7 +670,7 @@ private slots:
         QCOMPARE(okRes.usages.first().textInputTokens, qint64(10));
         QCOMPARE(okRes.usages.first().outputTokens, qint64(15));
         QCOMPARE(okRes.usages.first().totalTokens, qint64(57));
-        QVERIFY(capturedRequest.contains("Authorization: Bearer sk-unit-test"));
+        QVERIFY(capturedRequest.toLower().contains("authorization: bearer sk-unit-test"));
         QVERIFY(capturedRequest.contains("name=\"model\""));
         QVERIFY(capturedRequest.contains("gpt-4o-mini-transcribe"));
         QVERIFY(capturedRequest.contains("name=\"language\""));
@@ -726,20 +785,25 @@ private slots:
         QVERIFY(write(wav, fakeWavBytes()));
 
         ToolPaths tools;
-        tools.agy = dir.filePath("agy");
-        tools.codex = dir.filePath("codex");
-
-        QVERIFY(writeExecutable(tools.agy,
-                                "#!/bin/bash\n"
-                                "echo 'um write a function for anti-gravity'\n"));
-        QVERIFY(writeExecutable(tools.codex,
-                                "#!/bin/bash\n"
-                                "out=''\n"
-                                "while [ $# -gt 0 ]; do\n"
-                                "  if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; continue; fi\n"
-                                "  shift\n"
-                                "done\n"
-                                "printf 'Write a clean function for anti-gravity.' > \"$out\"\n"));
+        tools.agy = writePythonTool(
+            dir.filePath("agy"),
+            "print('um write a function for anti-gravity')\n");
+        tools.codex = writePythonTool(
+            dir.filePath("codex"),
+            "import sys\n"
+            "args = sys.argv[1:]\n"
+            "out = ''\n"
+            "i = 0\n"
+            "while i < len(args):\n"
+            "    if args[i] == '-o' and i + 1 < len(args):\n"
+            "        out = args[i + 1]\n"
+            "        i += 2\n"
+            "        continue\n"
+            "    i += 1\n"
+            "with open(out, 'w', encoding='utf-8') as f:\n"
+            "    f.write('Write a clean function for anti-gravity.')\n");
+        QVERIFY(!tools.agy.isEmpty());
+        QVERIFY(!tools.codex.isEmpty());
 
         Pipeline pipeline(tools);
         QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
@@ -764,14 +828,14 @@ private slots:
         QVERIFY(write(wav, fakeWavBytes()));
 
         ToolPaths tools;
-        tools.superwhisper = dir.filePath("superwhisper");
-        tools.agy = dir.filePath("agy");
-        QVERIFY(writeExecutable(tools.superwhisper,
-                                "#!/bin/bash\n"
-                                "echo '{\"text\": \"raw from superwhisper\"}'\n"));
-        QVERIFY(writeExecutable(tools.agy,
-                                "#!/bin/bash\n"
-                                "echo 'Polished from Superwhisper.'\n"));
+        tools.superwhisper = writePythonTool(
+            dir.filePath("superwhisper"),
+            "print('{\"text\": \"raw from superwhisper\"}')\n");
+        tools.agy = writePythonTool(
+            dir.filePath("agy"),
+            "print('Polished from Superwhisper.')\n");
+        QVERIFY(!tools.superwhisper.isEmpty());
+        QVERIFY(!tools.agy.isEmpty());
 
         Pipeline pipeline(tools);
         QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
@@ -829,7 +893,7 @@ private slots:
         const QString command = fakeHyprctl(hypr.path());
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
         QLocalServer events;
-        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        QVERIFY(events.listen(makeTestPipeName(hypr, QStringLiteral("events.sock"))));
 
         Theme theme(dir.path(), nullptr, command, events.fullServerName());
         QTRY_VERIFY(events.hasPendingConnections());
@@ -853,12 +917,13 @@ private slots:
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
-        Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
+        const QString eventsName = makeTestPipeName(hypr, QStringLiteral("events.sock"));
+        Theme theme(dir.path(), nullptr, command, eventsName);
         QTRY_COMPARE(theme.radius(), 4);
 
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
         QLocalServer events;
-        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        QVERIFY(events.listen(eventsName));
         QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
         QTRY_COMPARE(theme.radius(), 8);
     }
@@ -1065,7 +1130,11 @@ private slots:
         env.insert(QStringLiteral("VOX_RUNTIME_DIR"), dir.filePath(QStringLiteral("run")));
         proc.setProcessEnvironment(env);
 
+#ifdef Q_OS_WIN
+        const QString voxBin = QCoreApplication::applicationDirPath() + QStringLiteral("/vox.exe");
+#else
         const QString voxBin = QCoreApplication::applicationDirPath() + QStringLiteral("/vox");
+#endif
         QVERIFY(QFileInfo::exists(voxBin));
         proc.start(voxBin, {QStringLiteral("transcribe"), emptyWav, QStringLiteral("--no-paste"), QStringLiteral("--json")});
         QVERIFY(proc.waitForStarted(2000));
@@ -1082,12 +1151,13 @@ private slots:
         const QString marker = dir.filePath(QStringLiteral("pasted"));
 
         ToolPaths tools;
-        tools.wlCopy = dir.filePath(QStringLiteral("wl-copy"));
-        tools.hyprctl = dir.filePath(QStringLiteral("hyprctl"));
+        tools.wlCopy = writePythonTool(dir.filePath("wl-copy"), "import sys; sys.exit(1)\n");
+        tools.hyprctl = writePythonTool(
+            dir.filePath("hyprctl"),
+            "open(r'" + marker.toUtf8() + "', 'w').close()\n");
         tools.forceHyprlandPaste = true;
-        QVERIFY(writeExecutable(tools.wlCopy, "#!/bin/bash\nexit 1\n"));
-        QVERIFY(writeExecutable(tools.hyprctl,
-                                QByteArray("#!/bin/bash\ntouch '") + marker.toUtf8() + "'\n"));
+        QVERIFY(!tools.wlCopy.isEmpty());
+        QVERIFY(!tools.hyprctl.isEmpty());
 
         Pipeline pipeline(tools);
         bool done = false;
@@ -1103,13 +1173,15 @@ private slots:
         const QString pasted = dir.filePath(QStringLiteral("pasted"));
 
         ToolPaths tools;
-        tools.wlCopy = dir.filePath(QStringLiteral("wl-copy"));
-        tools.hyprctl = dir.filePath(QStringLiteral("hyprctl"));
+        tools.wlCopy = writePythonTool(
+            dir.filePath("wl-copy"),
+            "import sys\nsys.stdin.buffer.read()\nopen(r'" + copied.toUtf8() + "', 'w').close()\n");
+        tools.hyprctl = writePythonTool(
+            dir.filePath("hyprctl"),
+            "open(r'" + pasted.toUtf8() + "', 'w').close()\n");
         tools.forceHyprlandPaste = true;
-        QVERIFY(writeExecutable(tools.wlCopy,
-                                QByteArray("#!/bin/bash\ncat >/dev/null\ntouch '") + copied.toUtf8() + "'\n"));
-        QVERIFY(writeExecutable(tools.hyprctl,
-                                QByteArray("#!/bin/bash\ntouch '") + pasted.toUtf8() + "'\n"));
+        QVERIFY(!tools.wlCopy.isEmpty());
+        QVERIFY(!tools.hyprctl.isEmpty());
 
         Pipeline pipeline(tools);
         bool done = false;
@@ -1125,7 +1197,7 @@ private slots:
         QTemporaryDir dir;
         const QString wav = dir.filePath(QStringLiteral("clip.wav"));
         QVERIFY(write(wav, fakeWavBytes()));
-        const QString sockPath = dir.filePath(QStringLiteral("vox-agy.sock"));
+        const QString sockPath = makeTestPipeName(dir, QStringLiteral("vox-agy.sock"));
         const QString directMarker = dir.filePath(QStringLiteral("direct-called"));
 
         QLocalServer server;
@@ -1145,10 +1217,12 @@ private slots:
 
         ToolPaths tools;
         tools.workerSocketPath = sockPath;
+        tools.workerRuntimeDir = dir.path();
         tools.ffmpeg.clear();
-        tools.agy = dir.filePath(QStringLiteral("agy"));
-        QVERIFY(writeExecutable(tools.agy,
-                                QByteArray("#!/bin/bash\ntouch '") + directMarker.toUtf8() + "'\nexit 1\n"));
+        tools.agy = writePythonTool(
+            dir.filePath(QStringLiteral("agy")),
+            "import sys\nopen(r'" + directMarker.toUtf8() + "', 'w').close()\nsys.exit(1)\n");
+        QVERIFY(!tools.agy.isEmpty());
 
         Pipeline pipeline(tools);
         QSignalSpy finishedSpy(&pipeline, &Pipeline::finished);
@@ -1177,21 +1251,30 @@ private slots:
 
     void isRecordingProcessAliveChecksCmdline() {
         QProcess proc;
+#ifdef Q_OS_WIN
+        const QString actualWav = QStringLiteral("C:/tmp/actual-vox-test.wav");
+        const QString otherWav = QStringLiteral("C:/tmp/other-vox-test.wav");
+        proc.start(QStringLiteral("python"),
+                   {QStringLiteral("-c"), QStringLiteral("import time; time.sleep(5)"), actualWav});
+#else
+        const QString actualWav = QStringLiteral("/tmp/actual-vox-test.wav");
+        const QString otherWav = QStringLiteral("/tmp/other-vox-test.wav");
         proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 5; true"), QStringLiteral("sh"),
-                                          QStringLiteral("/tmp/actual-vox-test.wav")});
+                                          actualWav});
+#endif
         QVERIFY(proc.waitForStarted(2000));
 
         RecordingState mismatch;
         mismatch.pid = proc.processId();
-        mismatch.wavPath = QStringLiteral("/tmp/other-vox-test.wav");
+        mismatch.wavPath = otherWav;
         QVERIFY(Pipeline::isProcessAlive(mismatch.pid));
         QVERIFY(!Pipeline::isRecordingProcessAlive(mismatch));
 
         RecordingState match = mismatch;
-        match.wavPath = QStringLiteral("/tmp/actual-vox-test.wav");
+        match.wavPath = actualWav;
         QVERIFY(Pipeline::isRecordingProcessAlive(match));
 
-        proc.terminate();
+        proc.kill();
         proc.waitForFinished(2000);
     }
 
@@ -1214,10 +1297,18 @@ private slots:
         QString err;
         QVERIFY2(store.saveConfig(cfg, &err), qPrintable(err));
 
+#ifdef Q_OS_WIN
+        QFile rawCfg(store.configPath());
+        QVERIFY(rawCfg.open(QIODevice::ReadOnly));
+        const QByteArray rawBytes = rawCfg.readAll();
+        QVERIFY(rawBytes.contains("dpapi:"));
+        QVERIFY(!rawBytes.contains("AIzaSyTestKey123"));
+#else
         const QFileDevice::Permissions perms = QFileInfo(store.configPath()).permissions();
         QVERIFY((perms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther
                           | QFileDevice::WriteOther))
                 == 0);
+#endif
 
         const AppConfig loaded = store.loadConfig();
         QCOMPARE(loaded.transcriptionBackend, QStringLiteral("gemini"));
@@ -1486,6 +1577,107 @@ private slots:
         QVERIFY(!echoRes.ok);
         QCOMPARE(echoRes.error, QStringLiteral("No speech detected in recording."));
         QCOMPARE(requestCount, 1);
+    }
+
+    void storeProtectsSecretsWithDpapiAndAcceptsPlaintextFallback() {
+        QTemporaryDir dir;
+        Store store(dir.path() + QStringLiteral("/cfg"), dir.path() + QStringLiteral("/data"),
+                    dir.path() + QStringLiteral("/run"));
+
+        // Plaintext keys written manually in config.json must still load cleanly.
+        QVERIFY(QDir().mkpath(store.configDir()));
+        QVERIFY(write(store.configPath(),
+                      R"({"openaiApiKey":"sk-legacy-plain","geminiApiKey":"AIza-legacy-plain"})"));
+        const AppConfig legacy = store.loadConfig();
+        QCOMPARE(legacy.openaiApiKey, QStringLiteral("sk-legacy-plain"));
+        QCOMPARE(legacy.geminiApiKey, QStringLiteral("AIza-legacy-plain"));
+
+        QVERIFY(store.saveConfig(legacy));
+#ifdef Q_OS_WIN
+        QFile rawCfg(store.configPath());
+        QVERIFY(rawCfg.open(QIODevice::ReadOnly));
+        const QByteArray rawBytes = rawCfg.readAll();
+        QVERIFY(rawBytes.contains("dpapi:"));
+        QVERIFY(!rawBytes.contains("sk-legacy-plain"));
+        QVERIFY(!rawBytes.contains("AIza-legacy-plain"));
+#endif
+        const AppConfig decrypted = store.loadConfig();
+        QCOMPARE(decrypted.openaiApiKey, QStringLiteral("sk-legacy-plain"));
+        QCOMPARE(decrypted.geminiApiKey, QStringLiteral("AIza-legacy-plain"));
+    }
+
+    void storeGeneratesIsolatedNamedPipesPerRuntimeDir() {
+        QTemporaryDir dir1;
+        QTemporaryDir dir2;
+        Store s1(dir1.path() + "/c", dir1.path() + "/d", dir1.path() + "/r1");
+        Store s2(dir2.path() + "/c", dir2.path() + "/d", dir2.path() + "/r2");
+        Store s1Dup(dir1.path() + "/c", dir1.path() + "/d", dir1.path() + "/r1");
+
+        QCOMPARE(s1.socketPath(), s1Dup.socketPath());
+        QCOMPARE(s1.workerSocketPath(), s1Dup.workerSocketPath());
+        QCOMPARE(s1.glowSocketPath(), s1Dup.glowSocketPath());
+        QVERIFY(s1.socketPath() != s2.socketPath());
+        QVERIFY(s1.workerSocketPath() != s2.workerSocketPath());
+        QVERIFY(s1.glowSocketPath() != s2.glowSocketPath());
+#ifdef Q_OS_WIN
+        QVERIFY(!s1.socketPath().contains('/'));
+        QVERIFY(!s1.socketPath().contains('\\'));
+        QVERIFY(s1.workerLockPath().endsWith(QStringLiteral("vox-agy.lock")));
+        QVERIFY(s1.glowDesiredPath().endsWith(QStringLiteral("vox-glow.desired")));
+#endif
+    }
+
+    void storePersistsPttKeyAndLaunchAtStartup() {
+        QTemporaryDir dir;
+        Store store(dir.path() + "/cfg", dir.path() + "/data", dir.path() + "/run");
+        AppConfig cfg = Store::defaultConfig();
+        QCOMPARE(cfg.pttKey, QStringLiteral("rwin"));
+        QCOMPARE(cfg.pttKey2, QStringLiteral("none"));
+        QCOMPARE(cfg.launchAtStartup, false);
+
+        cfg.pttKey = QStringLiteral("apps");
+        cfg.pttKey2 = QStringLiteral("mouse4");
+        cfg.launchAtStartup = true;
+        QVERIFY(store.saveConfig(cfg));
+
+        const AppConfig reloaded = store.loadConfig();
+        QCOMPARE(reloaded.pttKey, QStringLiteral("apps"));
+        QCOMPARE(reloaded.pttKey2, QStringLiteral("mouse4"));
+        QCOMPARE(reloaded.launchAtStartup, true);
+    }
+
+#ifdef Q_OS_WIN
+    void winHotkeysMapsVirtualKeys() {
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("rwin")), 0x5Cu);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("apps")), 0x5Du);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("rctrl")), 0xA3u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("ralt")), 0xA5u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("capslock")), 0x14u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("mouse3")), 0x04u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("mouse4")), 0x05u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("mouse5")), 0x06u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("f13")), 0x7Cu);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("f24")), 0x87u);
+        QCOMPARE(WinHotkeys::virtualKeyForName(QStringLiteral("none")), 0u);
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("rwin")), QStringLiteral("Right Win"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("apps")), QStringLiteral("Menu / Apps"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("capslock")), QStringLiteral("Caps Lock"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse3")), QStringLiteral("Mouse 3 (Middle)"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse4")), QStringLiteral("Mouse 4 (Back)"));
+        QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse5")), QStringLiteral("Mouse 5 (Forward)"));
+        QVERIFY(WinHotkeys::isMouseButtonKey(QStringLiteral("mouse4")));
+        QVERIFY(!WinHotkeys::isMouseButtonKey(QStringLiteral("capslock")));
+    }
+#endif
+
+    void pipelineDetectsTerminalWindowClasses() {
+        QVERIFY(Pipeline::isTerminalWindowClass(QStringLiteral("CASCADIA_HOSTING_WINDOW_CLASS")));
+        QVERIFY(Pipeline::isTerminalWindowClass(QStringLiteral("ConsoleWindowClass")));
+        QVERIFY(Pipeline::isTerminalWindowClass(QStringLiteral("Alacritty")));
+        QVERIFY(Pipeline::isTerminalWindowClass(QStringLiteral("mintty")));
+        QVERIFY(Pipeline::isTerminalWindowClass(QStringLiteral("Qt680QWindowIcon"),
+                                                QStringLiteral("WindowsTerminal.exe")));
+        QVERIFY(!Pipeline::isTerminalWindowClass(QStringLiteral("Notepad"), QStringLiteral("notepad.exe")));
     }
 };
 
