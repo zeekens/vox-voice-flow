@@ -2145,7 +2145,7 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
         };
 
         static const QRegularExpression datedSuffixRe(QStringLiteral("-\\d{4}-\\d{2}-\\d{2}$"));
-        static const QRegularExpression versionRe(QStringLiteral("(?:gpt|whisper)-(\\d+)(?:\\.(\\d+))?"));
+        static const QRegularExpression versionRe(QStringLiteral("(?:(?:gpt|whisper)-|-v)(\\d+)(?:\\.(\\d+))?"));
 
         QSet<QString> lowerVoiceSet;
         for (const QString &id : std::as_const(voiceIds))
@@ -2341,34 +2341,56 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
     return models;
 }
 
-QString Pipeline::modelPriceHint(const QString &backend, const QString &model) {
+QString Pipeline::modelPriceHint(const QString &backend, const QString &model, bool audioInput) {
     const QString low = model.trimmed().toLower();
     if (low.isEmpty())
         return {};
 
     if (backend == QLatin1String("gemini")) {
-        if (low == QLatin1String("gemini-3.5-transcribe"))
-            return QStringLiteral("$2.00/1M audio in • $12.00/1M out (~$0.005/min)");
-        if (low == QLatin1String("gemini-2.5-flash-lite"))
-            return QStringLiteral("$0.30/1M audio in • $0.40/1M out (~$0.0005/min)");
-        if (low == QLatin1String("gemini-3.1-flash-lite") || low == QLatin1String("gemini-3.1-flash-lite-preview"))
-            return QStringLiteral("$0.50/1M audio in • $1.50/1M out (~$0.001/min)");
-        if (low == QLatin1String("gemini-3.5-flash-lite"))
-            return QStringLiteral("$0.30/1M in • $2.50/1M out (~$0.0009/min)");
-        if (low == QLatin1String("gemini-2.5-flash"))
-            return QStringLiteral("$1.00/1M audio in • $2.50/1M out (~$0.002/min)");
-        if (low == QLatin1String("gemini-3-flash-preview"))
-            return QStringLiteral("$1.00/1M audio in • $3.00/1M out (~$0.002/min)");
-        if (low == QLatin1String("gemini-3.8-flash") || low == QLatin1String("gemini-3.6-flash"))
-            return QStringLiteral("$0.75/1M in • $3.75/1M out (promo through Dec 2026)");
-        if (low == QLatin1String("gemini-4-hydrogen"))
-            return QStringLiteral("$1.50/1M in • $7.50/1M out (incl. thinking)");
-        if (low == QLatin1String("gemini-3.1-pro-preview"))
-            return QStringLiteral("$2.00/1M in • $12.00/1M out (incl. thinking)");
-        if (low == QLatin1String("gemini-4-neon"))
-            return QStringLiteral("$3.00/1M in • $15.00/1M out (incl. thinking)");
-        if (low == QLatin1String("gemini-4-carbon") || low == QLatin1String("gemini-4-argon"))
-            return QStringLiteral("$4.00/1M in • $20.00/1M out (incl. thinking)");
+        if (low == QLatin1String("gemini-3.5-transcribe")) {
+            return audioInput ? QStringLiteral("$2.00/1M audio in • $12.00/1M out (~$0.005/min)")
+                              : QStringLiteral("$2.00/1M audio in • $12.00/1M out (audio STT model)");
+        }
+        if (low == QLatin1String("gemini-2.5-flash-lite")) {
+            return audioInput ? QStringLiteral("$0.30/1M audio in • $0.40/1M out (~$0.0005/min)")
+                              : QStringLiteral("$0.10/1M text in • $0.40/1M out");
+        }
+        if (low == QLatin1String("gemini-3.1-flash-lite") || low == QLatin1String("gemini-3.1-flash-lite-preview")) {
+            return audioInput ? QStringLiteral("$0.50/1M audio in • $1.50/1M out (~$0.001/min)")
+                              : QStringLiteral("$0.25/1M text in • $1.50/1M out");
+        }
+        if (low == QLatin1String("gemini-3.5-flash-lite")) {
+            return audioInput ? QStringLiteral("$0.30/1M in • $2.50/1M out (~$0.0009/min)")
+                              : QStringLiteral("$0.30/1M text in • $2.50/1M out");
+        }
+        if (low == QLatin1String("gemini-2.5-flash")) {
+            return audioInput ? QStringLiteral("$1.00/1M audio in • $2.50/1M out (~$0.002/min)")
+                              : QStringLiteral("$0.30/1M text in • $2.50/1M out");
+        }
+        if (low == QLatin1String("gemini-3-flash-preview")) {
+            return audioInput ? QStringLiteral("$1.00/1M audio in • $3.00/1M out (~$0.002/min)")
+                              : QStringLiteral("$0.50/1M text in • $3.00/1M out");
+        }
+        if (low == QLatin1String("gemini-3.8-flash") || low == QLatin1String("gemini-3.6-flash")) {
+            return audioInput ? QStringLiteral("$0.75/1M in • $3.75/1M out (promo through Dec 2026)")
+                              : QStringLiteral("$0.75/1M text in • $3.75/1M out (promo through Dec 2026)");
+        }
+        if (low == QLatin1String("gemini-4-hydrogen")) {
+            return audioInput ? QStringLiteral("$1.50/1M in • $7.50/1M out (incl. thinking)")
+                              : QStringLiteral("$1.50/1M text in • $7.50/1M out (incl. thinking)");
+        }
+        if (low == QLatin1String("gemini-3.1-pro-preview")) {
+            return audioInput ? QStringLiteral("$2.00/1M in • $12.00/1M out (incl. thinking)")
+                              : QStringLiteral("$2.00/1M text in • $12.00/1M out (incl. thinking)");
+        }
+        if (low == QLatin1String("gemini-4-neon")) {
+            return audioInput ? QStringLiteral("$3.00/1M in • $15.00/1M out (incl. thinking)")
+                              : QStringLiteral("$3.00/1M text in • $15.00/1M out (incl. thinking)");
+        }
+        if (low == QLatin1String("gemini-4-carbon") || low == QLatin1String("gemini-4-argon")) {
+            return audioInput ? QStringLiteral("$4.00/1M in • $20.00/1M out (incl. thinking)")
+                              : QStringLiteral("$4.00/1M text in • $20.00/1M out (incl. thinking)");
+        }
         return {};
     }
 
@@ -2376,9 +2398,9 @@ QString Pipeline::modelPriceHint(const QString &backend, const QString &model) {
         if (low == QLatin1String("gpt-transcribe"))
             return QStringLiteral("~$0.0045/min");
         if (low.startsWith(QStringLiteral("gpt-4o-mini-transcribe")))
-            return QStringLiteral("$1.25/1M in • $5.00/1M out (~$0.003/min)");
+            return QStringLiteral("$3.00/1M audio in • $5.00/1M out (~$0.003/min)");
         if (low.startsWith(QStringLiteral("gpt-4o-transcribe")))
-            return QStringLiteral("$2.50/1M in • $10.00/1M out (~$0.006/min)");
+            return QStringLiteral("$6.00/1M audio in • $10.00/1M out (~$0.006/min)");
         if (low == QLatin1String("whisper-1"))
             return QStringLiteral("$0.006/min");
         return {};

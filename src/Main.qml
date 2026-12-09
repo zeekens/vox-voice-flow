@@ -24,6 +24,7 @@ ApplicationWindow {
     readonly property color cyberPurple: "#A855F7"
     readonly property color cyberBlue: "#38BDF8"
     readonly property color cyberCyan: "#00E5FF"
+    readonly property color cyberRateText: theme.light ? "#0E7490" : win.cyberCyan
     readonly property color cyberWindowBg: theme.light ? theme.background : "#090A14"
     readonly property color cyberSidebarBg: theme.light
                                             ? Qt.rgba(0.94, 0.94, 0.97, 0.88)
@@ -1809,8 +1810,8 @@ ApplicationWindow {
                                                 text: qsTr("Est. rate: %1").arg(backend.openaiModelPriceHint)
                                                 textFormat: Text.PlainText
                                                 font.pixelSize: 11
-                                                color: win.cyberCyan
-                                                elide: Text.ElideRight
+                                                color: win.cyberRateText
+                                                wrapMode: Text.Wrap
                                             }
 
                                             Label {
@@ -1961,8 +1962,8 @@ ApplicationWindow {
                                                 text: qsTr("Est. rate: %1").arg(backend.geminiModelPriceHint)
                                                 textFormat: Text.PlainText
                                                 font.pixelSize: 11
-                                                color: win.cyberCyan
-                                                elide: Text.ElideRight
+                                                color: win.cyberRateText
+                                                wrapMode: Text.Wrap
                                             }
 
                                             Label {

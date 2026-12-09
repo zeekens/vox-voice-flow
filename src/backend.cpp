@@ -13,6 +13,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSet>
+#include <QUrl>
 #include <QUuid>
 #include <QVariantMap>
 
@@ -344,11 +345,19 @@ qint64 Backend::totalRequests() const {
 }
 
 QString Backend::openaiModelPriceHint() const {
+    const QString base = m_config.openaiBaseUrl.trimmed();
+    if (!base.isEmpty()) {
+        const QUrl url = base.contains(QLatin1String("://")) ? QUrl(base) : QUrl::fromUserInput(base);
+        const QString host = url.host().toLower();
+        if (host != QLatin1String("api.openai.com") && !host.endsWith(QLatin1String(".openai.com")))
+            return {};
+    }
     return Pipeline::modelPriceHint(QStringLiteral("openai"), m_config.openaiModel);
 }
 
 QString Backend::geminiModelPriceHint() const {
-    return Pipeline::modelPriceHint(QStringLiteral("gemini"), m_config.geminiModel);
+    const bool usesAudio = (m_config.transcriptionBackend == QLatin1String("gemini"));
+    return Pipeline::modelPriceHint(QStringLiteral("gemini"), m_config.geminiModel, usesAudio);
 }
 
 QVariantList Backend::replacements() const {

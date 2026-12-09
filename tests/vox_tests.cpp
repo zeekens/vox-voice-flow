@@ -1286,8 +1286,8 @@ private slots:
                 {"id":"whisper-1"},
                 {"id":"gpt-4o-transcribe-diarize"},
                 {"id":"custom-stt-v1"},
-                {"id":"custom-asr-v2"},
-                {"id":"custom-stt-v0"}
+                {"id":"custom-stt-v2"},
+                {"id":"custom-stt-v10"}
             ]})");
         const QStringList nextGenModels =
             Pipeline::filterAndSortOpenAiVoiceModels(nextGenDoc, QStringLiteral("gpt-4o-transcribe"));
@@ -1295,10 +1295,14 @@ private slots:
                  QStringList({QStringLiteral("gpt-4o-transcribe"), QStringLiteral("gpt-transcribe"),
                               QStringLiteral("gpt-5-transcribe"), QStringLiteral("gpt-4o-mini-transcribe-2026-02-01"),
                               QStringLiteral("gpt-4o-mini-transcribe-2025-06-15"), QStringLiteral("whisper-1"),
-                              QStringLiteral("gpt-4o-transcribe-diarize"), QStringLiteral("custom-stt-v1"),
-                              QStringLiteral("custom-stt-v0")}));
+                              QStringLiteral("gpt-4o-transcribe-diarize"), QStringLiteral("custom-stt-v10"),
+                              QStringLiteral("custom-stt-v2")}));
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-transcribe"))
                     .contains(QStringLiteral("$0.0045/min")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-mini-transcribe"))
+                    .contains(QStringLiteral("$3.00/1M audio in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-transcribe"))
+                    .contains(QStringLiteral("$6.00/1M audio in")));
 
         // Custom proxy with non-standard model IDs falls back to returning all models.
         const QJsonDocument customDoc = QJsonDocument::fromJson(R"({"data":[{"id":"my-model-v2"},{"id":"b-model"}]})");
@@ -1383,10 +1387,14 @@ private slots:
                     .contains(QStringLiteral("$2.00")));
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-2.5-flash"))
                     .contains(QStringLiteral("$1.00/1M audio in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-2.5-flash"), false)
+                    .contains(QStringLiteral("$0.30/1M text in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-3.1-flash-lite"), false)
+                    .contains(QStringLiteral("$0.25/1M text in")));
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-4-hydrogen"))
                     .contains(QStringLiteral("$1.50")));
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-mini-transcribe"))
-                    .contains(QStringLiteral("$1.25")));
+                    .contains(QStringLiteral("$3.00/1M audio in")));
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("custom-unknown-model")).isEmpty());
     }
 
@@ -1706,7 +1714,28 @@ private slots:
                      qPrintable(QStringLiteral("Overflow for %1").arg(name)));
         }
         auto *openaiHintLabel = item(window->contentItem(), QStringLiteral("openaiPriceHintLabel"));
-        QVERIFY(openaiHintLabel->property("text").toString().contains(QStringLiteral("$1.25/1M")));
+        QVERIFY(openaiHintLabel->property("text").toString().contains(QStringLiteral("$3.00/1M audio in")));
+        QCOMPARE(openaiHintLabel->property("truncated").toBool(), false);
+
+        backend.setOpenaiBaseUrl(QStringLiteral("https://proxy.example/v1/audio/transcriptions"));
+        QTest::qWait(40);
+        QVERIFY(backend.openaiModelPriceHint().isEmpty());
+        QCOMPARE(openaiHintLabel->isVisible(), false);
+        backend.setOpenaiBaseUrl(QStringLiteral("https://api.openai.com/v1/audio/transcriptions"));
+        QTest::qWait(40);
+        QCOMPARE(openaiHintLabel->isVisible(), true);
+        QVERIFY(backend.openaiModelPriceHint().contains(QStringLiteral("$3.00/1M audio in")));
+
+        backend.setTranscriptionBackend(QStringLiteral("openai"));
+        backend.setPostProcessBackend(QStringLiteral("gemini"));
+        backend.setGeminiModel(QStringLiteral("gemini-2.5-flash"));
+        QTest::qWait(40);
+        auto *geminiHintLabel = item(window->contentItem(), QStringLiteral("geminiPriceHintLabel"));
+        QVERIFY(geminiHintLabel);
+        QCOMPARE(geminiHintLabel->isVisible(), true);
+        QCOMPARE(geminiHintLabel->property("truncated").toBool(), false);
+        QVERIFY(geminiHintLabel->property("text").toString().contains(QStringLiteral("$0.30/1M text in")));
+        QVERIFY(!geminiHintLabel->property("text").toString().contains(QStringLiteral("/min")));
 
         backend.setTranscriptionBackend(QStringLiteral("gemini"));
         backend.setGeminiModel(QStringLiteral("gemini-2.5-flash"));
@@ -1721,7 +1750,7 @@ private slots:
             QVERIFY2(topLeft.x() >= 0.0 && bottomRight.x() <= window->width() + 1.0,
                      qPrintable(QStringLiteral("Overflow for %1").arg(name)));
         }
-        auto *geminiHintLabel = item(window->contentItem(), QStringLiteral("geminiPriceHintLabel"));
+        QCOMPARE(geminiHintLabel->property("truncated").toBool(), false);
         QVERIFY(geminiHintLabel->property("text").toString().contains(QStringLiteral("$1.00/1M audio in")));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
