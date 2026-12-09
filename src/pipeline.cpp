@@ -2098,6 +2098,19 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
         return 100;
     };
 
+    auto familyOf = [](const QString &id) -> int {
+        const QString lower = id.toLower();
+        if (lower.contains(QStringLiteral("diarize")))
+            return 2;
+        if (lower.contains(QStringLiteral("mini")) && lower.contains(QStringLiteral("transcribe")))
+            return 1;
+        if (lower.contains(QStringLiteral("transcribe")))
+            return 0;
+        if (lower.contains(QStringLiteral("whisper")))
+            return 3;
+        return 4;
+    };
+
     for (const QJsonValue &val : arr) {
         const QString id = val.toObject().value(QStringLiteral("id")).toString().trimmed();
         if (id.isEmpty() || allIds.contains(id))
@@ -2110,14 +2123,55 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
             voiceIds.append(id);
     }
 
-    QStringList result = voiceIds.isEmpty() ? allIds : voiceIds;
-    std::sort(result.begin(), result.end(), [&](const QString &a, const QString &b) {
-        const int ra = rankOf(a);
-        const int rb = rankOf(b);
-        if (ra != rb)
-            return ra < rb;
-        return a < b;
-    });
+    QStringList result;
+    if (voiceIds.isEmpty()) {
+        result = allIds;
+        std::sort(result.begin(), result.end(), [&](const QString &a, const QString &b) {
+            const int ra = rankOf(a);
+            const int rb = rankOf(b);
+            if (ra != rb)
+                return ra < rb;
+            return a < b;
+        });
+    } else {
+        static const QRegularExpression datedSuffixRe(QStringLiteral("-\\d{4}-\\d{2}-\\d{2}$"));
+        QSet<QString> lowerVoiceSet;
+        for (const QString &id : std::as_const(voiceIds))
+            lowerVoiceSet.insert(id.toLower());
+
+        QHash<int, QStringList> buckets;
+        for (const QString &id : std::as_const(voiceIds)) {
+            const QString lower = id.toLower();
+            const QRegularExpressionMatch m = datedSuffixRe.match(lower);
+            if (m.hasMatch()) {
+                const QString base = lower.left(m.capturedStart());
+                if (lowerVoiceSet.contains(base))
+                    continue;
+            }
+            buckets[familyOf(id)].append(id);
+        }
+
+        for (int fam : {0, 1, 2, 3, 4}) {
+            QStringList &group = buckets[fam];
+            std::sort(group.begin(), group.end(), [&](const QString &a, const QString &b) {
+                const int ra = rankOf(a);
+                const int rb = rankOf(b);
+                if (ra != rb)
+                    return ra < rb;
+                return a > b;
+            });
+            for (int i = 0; i < group.size() && i < 2; ++i)
+                result.append(group.at(i));
+        }
+
+        std::sort(result.begin(), result.end(), [&](const QString &a, const QString &b) {
+            const int ra = rankOf(a);
+            const int rb = rankOf(b);
+            if (ra != rb)
+                return ra < rb;
+            return a > b;
+        });
+    }
 
     const QString cur = currentModel.trimmed();
     if (!cur.isEmpty() && !result.contains(cur))
@@ -2127,21 +2181,44 @@ QStringList Pipeline::filterAndSortOpenAiVoiceModels(const QJsonDocument &doc, c
 
 QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const QString &currentModel) {
     const QJsonArray arr = doc.object().value(QStringLiteral("models")).toArray();
-    QStringList models;
 
-    auto rankOf = [](const QString &id) -> int {
-        const QString lower = id.toLower();
+    struct Candidate {
+        QString name;
+        QString lower;
+        int family = 10;
+        int major = 0;
+        int minor = 0;
+        int elementRank = 5;
+        bool isLatest = false;
+        bool isPreview = false;
+    };
+
+    static const QRegularExpression versionRe(QStringLiteral("^gemini-(\\d+)(?:\\.(\\d+))?"));
+    QHash<int, QList<Candidate>> buckets;
+    QSet<QString> seenNames;
+
+    auto familyOf = [](const QString &lower) -> int {
         if (lower.contains(QStringLiteral("transcribe")))
             return 0;
         if (lower.contains(QStringLiteral("flash-lite")))
             return 1;
         if (lower.contains(QStringLiteral("flash")))
             return 2;
-        if (lower == QLatin1String("gemini-4-hydrogen"))
+        if (lower.startsWith(QStringLiteral("gemini-4-")))
             return 3;
-        if (lower.contains(QStringLiteral("pro")) || lower.startsWith(QStringLiteral("gemini-4-")))
+        if (lower.contains(QStringLiteral("pro")))
             return 4;
         return 10;
+    };
+
+    auto elementRankOf = [](const QString &lower) -> int {
+        if (lower.contains(QStringLiteral("hydrogen")))
+            return 0;
+        if (lower.contains(QStringLiteral("neon")))
+            return 1;
+        if (lower.contains(QStringLiteral("carbon")))
+            return 2;
+        return 5;
     };
 
     for (const QJsonValue &val : arr) {
@@ -2149,7 +2226,7 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
         QString name = m.value(QStringLiteral("name")).toString().trimmed();
         if (name.startsWith(QStringLiteral("models/")))
             name = name.mid(QStringLiteral("models/").size());
-        if (name.isEmpty())
+        if (name.isEmpty() || seenNames.contains(name))
             continue;
         const QString lower = name.toLower();
         if (!lower.contains(QStringLiteral("gemini")))
@@ -2158,7 +2235,8 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
             || lower.contains(QStringLiteral("veo")) || lower.contains(QStringLiteral("-tts"))
             || lower.contains(QStringLiteral("-image")) || lower.contains(QStringLiteral("nano-banana"))
             || lower.contains(QStringLiteral("omni")) || lower.contains(QStringLiteral("robotics"))
-            || lower.contains(QStringLiteral("computer-use")) || lower.contains(QStringLiteral("customtools")))
+            || lower.contains(QStringLiteral("computer-use")) || lower.contains(QStringLiteral("customtools"))
+            || lower.contains(QStringLiteral("argon")))
             continue;
 
         const QJsonArray methods = m.value(QStringLiteral("supportedGenerationMethods")).toArray();
@@ -2169,17 +2247,68 @@ QStringList Pipeline::filterAndSortGeminiModels(const QJsonDocument &doc, const 
                 break;
             }
         }
-        if (supportsGenerate && !models.contains(name))
-            models.append(name);
+        if (!supportsGenerate)
+            continue;
+
+        seenNames.insert(name);
+        Candidate c;
+        c.name = name;
+        c.lower = lower;
+        c.family = familyOf(lower);
+        const QRegularExpressionMatch vm = versionRe.match(lower);
+        if (vm.hasMatch()) {
+            c.major = vm.captured(1).toInt();
+            c.minor = vm.captured(2).isEmpty() ? 0 : vm.captured(2).toInt();
+        }
+        if (c.family == 3)
+            c.elementRank = elementRankOf(lower);
+        c.isLatest = lower.endsWith(QStringLiteral("-latest"));
+        c.isPreview = lower.contains(QStringLiteral("-preview"));
+        buckets[c.family].append(c);
     }
 
-    std::sort(models.begin(), models.end(), [&](const QString &a, const QString &b) {
-        const int ra = rankOf(a);
-        const int rb = rankOf(b);
-        if (ra != rb)
-            return ra < rb;
-        return a > b;
-    });
+    QStringList models;
+    for (int fam : {0, 1, 2, 3, 4, 10}) {
+        const QList<Candidate> &raw = buckets[fam];
+        if (raw.isEmpty())
+            continue;
+
+        bool hasNonLatest = false;
+        QSet<QString> familyLowerNames;
+        for (const Candidate &c : raw) {
+            if (!c.isLatest)
+                hasNonLatest = true;
+            familyLowerNames.insert(c.lower);
+        }
+
+        QList<Candidate> filtered;
+        filtered.reserve(raw.size());
+        for (const Candidate &c : raw) {
+            if (hasNonLatest && c.isLatest)
+                continue;
+            if (c.lower.endsWith(QStringLiteral("-preview"))) {
+                const QString stableBase = c.lower.chopped(8);
+                if (familyLowerNames.contains(stableBase))
+                    continue;
+            }
+            filtered.append(c);
+        }
+
+        std::sort(filtered.begin(), filtered.end(), [](const Candidate &a, const Candidate &b) {
+            if (a.major != b.major)
+                return a.major > b.major;
+            if (a.minor != b.minor)
+                return a.minor > b.minor;
+            if (a.isPreview != b.isPreview)
+                return !a.isPreview;
+            if (a.elementRank != b.elementRank)
+                return a.elementRank < b.elementRank;
+            return a.name > b.name;
+        });
+
+        for (int i = 0; i < filtered.size() && i < 2; ++i)
+            models.append(filtered.at(i).name);
+    }
 
     const QString cur = currentModel.trimmed();
     if (!cur.isEmpty() && !models.contains(cur))

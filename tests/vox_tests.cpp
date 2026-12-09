@@ -1251,16 +1251,19 @@ private slots:
                 {"id":"gpt-4o-audio-preview"},
                 {"id":"gpt-4o-transcribe-diarize"},
                 {"id":"whisper-1"},
+                {"id":"gpt-4o-mini-transcribe-2025-03-20"},
+                {"id":"gpt-4o-mini-transcribe-2025-12-15"},
                 {"id":"gpt-4o-mini-transcribe"},
                 {"id":"gpt-4o-transcribe"},
                 {"id":"gpt-transcribe"}
             ]})");
         const QStringList models = Pipeline::filterAndSortOpenAiVoiceModels(doc, QStringLiteral("whisper-1"));
-        QCOMPARE(models.first(), QStringLiteral("gpt-transcribe"));
-        QVERIFY(models.contains(QStringLiteral("gpt-4o-transcribe")));
-        QVERIFY(models.contains(QStringLiteral("gpt-4o-mini-transcribe")));
-        QVERIFY(models.contains(QStringLiteral("whisper-1")));
-        QVERIFY(models.contains(QStringLiteral("gpt-4o-transcribe-diarize")));
+        QCOMPARE(models,
+                 QStringList({QStringLiteral("gpt-transcribe"), QStringLiteral("gpt-4o-transcribe"),
+                              QStringLiteral("gpt-4o-mini-transcribe"), QStringLiteral("whisper-1"),
+                              QStringLiteral("gpt-4o-transcribe-diarize")}));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-transcribe-2025-03-20")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-transcribe-2025-12-15")));
         QVERIFY(!models.contains(QStringLiteral("gpt-live-transcribe")));
         QVERIFY(!models.contains(QStringLiteral("gpt-realtime-whisper")));
         QVERIFY(!models.contains(QStringLiteral("gpt-audio")));
@@ -1280,11 +1283,25 @@ private slots:
         const QJsonDocument doc = QJsonDocument::fromJson(
             R"({"models":[
                 {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+                {"name":"models/gemini-pro-latest","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-pro-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-argon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-carbon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-4-hydrogen","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-flash-latest","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.7-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.6-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3-flash-preview","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-flash-lite-latest","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-flash-lite-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.5-transcribe","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash-image","supportedGenerationMethods":["generateContent"]},
@@ -1297,9 +1314,15 @@ private slots:
             ]})");
         const QStringList models = Pipeline::filterAndSortGeminiModels(doc);
         QCOMPARE(models,
-                 QStringList({QStringLiteral("gemini-3.5-transcribe"), QStringLiteral("gemini-3.5-flash-lite"),
-                              QStringLiteral("gemini-3.8-flash"), QStringLiteral("gemini-2.5-flash"),
-                              QStringLiteral("gemini-4-hydrogen"), QStringLiteral("gemini-2.5-pro")}));
+                 QStringList({QStringLiteral("gemini-3.5-transcribe"),
+                              QStringLiteral("gemini-3.5-flash-lite"),
+                              QStringLiteral("gemini-3.1-flash-lite"),
+                              QStringLiteral("gemini-3.8-flash"),
+                              QStringLiteral("gemini-3.7-flash"),
+                              QStringLiteral("gemini-4-hydrogen"),
+                              QStringLiteral("gemini-4-neon"),
+                              QStringLiteral("gemini-3.1-pro-preview"),
+                              QStringLiteral("gemini-2.5-pro")}));
 
         QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-3.5-transcribe"))
                     .contains(QStringLiteral("$2.00")));
