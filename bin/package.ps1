@@ -1,7 +1,9 @@
 param(
     [string]$QtRoot = "$HOME\Qt\6.8.3\msvc2022_64",
     [string]$BuildDir = "build",
-    [string]$OutDir = "dist\vox"
+    [string]$OutDir = "dist\vox",
+    [switch]$Zip,
+    [switch]$Installer
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,4 +49,26 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== Smoke Check: modes ==="
 (& $exeDst modes | Out-String).Trim()
-exit $LASTEXITCODE
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if ($Zip) {
+    $zipPath = Join-Path (Split-Path -Parent $OutDir) "vox-0.1.0-windows-x64.zip"
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $zipPath -Force
+    Write-Output "Created portable archive: $zipPath"
+}
+
+if ($Installer) {
+    $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+    if (-not $iscc) {
+        $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+        if (Test-Path $candidate) { $iscc = $candidate }
+    }
+    if (-not $iscc) {
+        throw "Inno Setup 6 (ISCC.exe) not found. Install Inno Setup 6 or run without -Installer."
+    }
+    & $iscc (Join-Path $PSScriptRoot "installer.iss")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+exit 0

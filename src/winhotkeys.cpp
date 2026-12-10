@@ -1,6 +1,8 @@
 #include "winhotkeys.h"
+#include "store.h"
 
 #include <QMetaObject>
+#include <QStringList>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -89,15 +91,63 @@ QString WinHotkeys::displayLabelForKey(const QString &name) {
     return QStringLiteral("Right Win");
 }
 
-bool WinHotkeys::install(const QString &pttKeyName, const QString &pttKey2Name) {
+bool WinHotkeys::install(const QString &pttKeyName, const QString &pttKey2Name,
+                         const QString &toggleHotkey, const QString &openHotkey) {
 #ifdef Q_OS_WIN
     s_instance = this;
-    setPttKeys(pttKeyName, pttKey2Name);
+    setHotkeys(pttKeyName, pttKey2Name, toggleHotkey, openHotkey);
     createMessageWindow();
     return m_hook != nullptr || m_mouseHook != nullptr || m_hwnd != nullptr;
 #else
     Q_UNUSED(pttKeyName);
     Q_UNUSED(pttKey2Name);
+    Q_UNUSED(toggleHotkey);
+    Q_UNUSED(openHotkey);
+    return false;
+#endif
+}
+
+bool WinHotkeys::parseHotkeyCombo(const QString &combo, unsigned int *outModifiers, unsigned int *outVk) {
+#ifdef Q_OS_WIN
+    const QString norm = Store::normalizeHotkeyCombo(combo, QString());
+    if (norm.isEmpty() || norm == QLatin1String("none"))
+        return false;
+
+    unsigned int mods = MOD_NOREPEAT;
+    unsigned int vk = 0;
+    for (const QString &part : norm.split(QLatin1Char('+'), Qt::SkipEmptyParts)) {
+        if (part == QLatin1String("ctrl"))
+            mods |= MOD_CONTROL;
+        else if (part == QLatin1String("alt"))
+            mods |= MOD_ALT;
+        else if (part == QLatin1String("shift"))
+            mods |= MOD_SHIFT;
+        else if (part == QLatin1String("win"))
+            mods |= MOD_WIN;
+        else if (part == QLatin1String("space"))
+            vk = VK_SPACE;
+        else if (part.size() == 1) {
+            const char c = part.at(0).toUpper().toLatin1();
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+                vk = static_cast<unsigned int>(c);
+        } else if (part.startsWith(QLatin1Char('f'))) {
+            bool ok = false;
+            const int num = part.mid(1).toInt(&ok);
+            if (ok && num >= 1 && num <= 24)
+                vk = static_cast<unsigned int>(VK_F1 + (num - 1));
+        }
+    }
+    if (mods == MOD_NOREPEAT || vk == 0)
+        return false;
+    if (outModifiers)
+        *outModifiers = mods;
+    if (outVk)
+        *outVk = vk;
+    return true;
+#else
+    Q_UNUSED(combo);
+    Q_UNUSED(outModifiers);
+    Q_UNUSED(outVk);
     return false;
 #endif
 }
@@ -125,17 +175,32 @@ void WinHotkeys::setPttKey(const QString &keyName) {
 }
 
 void WinHotkeys::setPttKeys(const QString &primaryKey, const QString &secondaryKey) {
+    setHotkeys(primaryKey, secondaryKey, m_toggleHotkey, m_openHotkey);
+}
+
+void WinHotkeys::setHotkeys(const QString &primaryKey, const QString &secondaryKey,
+                            const QString &toggleHotkey, const QString &openHotkey) {
     const QString norm1 = primaryKey.trimmed().toLower();
     const QString norm2 = secondaryKey.trimmed().toLower();
     m_pttKey = norm1.isEmpty() ? QStringLiteral("rwin") : norm1;
     m_pttKey2 = norm2.isEmpty() ? QStringLiteral("none") : norm2;
+    const QString nextToggle = Store::normalizeHotkeyCombo(toggleHotkey, QStringLiteral("ctrl+alt+space"));
+    const QString nextOpen = Store::normalizeHotkeyCombo(openHotkey, QStringLiteral("win+alt+v"));
+    const bool globalChanged = (nextToggle != m_toggleHotkey || nextOpen != m_openHotkey);
+    m_toggleHotkey = nextToggle;
+    m_openHotkey = nextOpen;
 #ifdef Q_OS_WIN
     m_pttVk = virtualKeyForName(m_pttKey);
     m_pttVk2 = virtualKeyForName(m_pttKey2);
     m_pttDown = false;
     m_pttDown2 = false;
-    if (s_instance == this)
+    if (s_instance == this) {
         updateHooks();
+        if (m_hwnd && globalChanged)
+            registerGlobalHotkeys();
+    }
+#else
+    Q_UNUSED(globalChanged);
 #endif
 }
 
@@ -215,8 +280,36 @@ void WinHotkeys::createMessageWindow() {
         return;
 
     m_hwnd = hwnd;
-    RegisterHotKey(hwnd, kHotkeyToggleId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE);
-    RegisterHotKey(hwnd, kHotkeyOpenId, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'V');
+    registerGlobalHotkeys();
+}
+
+void WinHotkeys::registerGlobalHotkeys() {
+    if (!m_hwnd)
+        return;
+    HWND hwnd = static_cast<HWND>(m_hwnd);
+    UnregisterHotKey(hwnd, kHotkeyToggleId);
+    UnregisterHotKey(hwnd, kHotkeyOpenId);
+
+    QStringList errors;
+    auto tryReg = [&](int id, const QString &combo) {
+        const QString norm = Store::normalizeHotkeyCombo(combo, QString());
+        if (norm.isEmpty() || norm == QLatin1String("none"))
+            return;
+        unsigned int mods = 0;
+        unsigned int vk = 0;
+        if (!parseHotkeyCombo(norm, &mods, &vk) || !RegisterHotKey(hwnd, id, mods, vk)) {
+            errors << QStringLiteral("Could not register %1 (already used by another app).")
+                          .arg(Store::formatHotkeyDisplay(norm, true));
+        }
+    };
+    tryReg(kHotkeyToggleId, m_toggleHotkey);
+    tryReg(kHotkeyOpenId, m_openHotkey);
+
+    const QString nextErr = errors.join(QLatin1Char(' '));
+    if (nextErr != m_hotkeyError) {
+        m_hotkeyError = nextErr;
+        emit hotkeyErrorChanged(m_hotkeyError);
+    }
 }
 
 void WinHotkeys::destroyMessageWindow() {

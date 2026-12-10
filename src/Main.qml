@@ -73,6 +73,21 @@ ApplicationWindow {
         { value: "f24", label: "F24" },
         { value: "none", label: qsTr("Disabled") }
     ]
+    readonly property var toggleHotkeyModel: [
+        { value: "ctrl+alt+space", label: "Ctrl+Alt+Space" },
+        { value: "alt+shift+space", label: "Alt+Shift+Space" },
+        { value: "ctrl+alt+d", label: "Ctrl+Alt+D" },
+        { value: "win+alt+space", label: "Win+Alt+Space" },
+        { value: "win+shift+d", label: "Win+Shift+D" },
+        { value: "none", label: qsTr("Disabled") }
+    ]
+    readonly property var openHotkeyModel: [
+        { value: "win+alt+v", label: "Win+Alt+V" },
+        { value: "ctrl+alt+v", label: "Ctrl+Alt+V" },
+        { value: "alt+shift+v", label: "Alt+Shift+V" },
+        { value: "win+shift+v", label: "Win+Shift+V" },
+        { value: "none", label: qsTr("Disabled") }
+    ]
 
     onClosing: function(close) {
         if (minimizeToTrayOnClose) {
@@ -2565,8 +2580,86 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    Switch {
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         visible: backend.isWindows
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
+                                            text: qsTr("Toggle dictation hotkey")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        ComboBox {
+                                            id: toggleHotkeyCombo
+                                            objectName: "toggleHotkeyCombo"
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "value"
+                                            model: win.toggleHotkeyModel
+                                            currentIndex: {
+                                                for (let i = 0; i < win.toggleHotkeyModel.length; ++i) {
+                                                    if (win.toggleHotkeyModel[i].value === backend.toggleHotkey)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: backend.setToggleHotkey(currentValue)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        visible: backend.isWindows
+                                        spacing: 16
+
+                                        Label {
+                                            Layout.preferredWidth: 170
+                                            Layout.minimumWidth: 110
+                                            text: qsTr("Open window hotkey")
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        ComboBox {
+                                            id: openHotkeyCombo
+                                            objectName: "openHotkeyCombo"
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 100
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "value"
+                                            model: win.openHotkeyModel
+                                            currentIndex: {
+                                                for (let i = 0; i < win.openHotkeyModel.length; ++i) {
+                                                    if (win.openHotkeyModel[i].value === backend.openHotkey)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: backend.setOpenHotkey(currentValue)
+                                        }
+                                    }
+
+                                    Label {
+                                        id: hotkeyWarningLabel
+                                        objectName: "hotkeyWarningLabel"
+                                        visible: backend.isWindows && backend.hotkeyWarning.length > 0
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        wrapMode: Text.Wrap
+                                        color: theme.colors.orange || theme.colors.red
+                                        font.pixelSize: 12
+                                        text: backend.hotkeyWarning
+                                    }
+
+                                    Switch {
+                                        visible: backend.traySupported
                                         Layout.fillWidth: true
                                         text: qsTr("Start Vox minimized to system tray on sign-in")
                                         checked: backend.launchAtStartup
@@ -2580,7 +2673,7 @@ ApplicationWindow {
                                         color: theme.colors.muted || theme.foreground
                                         font.pixelSize: 12
                                         text: backend.isWindows
-                                              ? qsTr("Global toggle: %1  •  Open Vox window: Win+Alt+V").arg(backend.shortcutHint)
+                                              ? qsTr("Global toggle: %1  •  Open Vox window: %2").arg(backend.shortcutHint).arg(backend.openHotkeyDisplay)
                                               : qsTr("Global Hyprland toggle: %1  •  Open Vox window: Super+Alt+V").arg(backend.shortcutHint)
                                     }
                                 }

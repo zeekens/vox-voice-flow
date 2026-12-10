@@ -6,8 +6,10 @@
 #include <QActionGroup>
 #include <QCursor>
 #include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QMenu>
+#include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QVariantMap>
 
@@ -104,9 +106,37 @@ bool WinTray::setLaunchAtStartup(bool enabled, const QString &exePath) {
     RegCloseKey(key);
     return rc == ERROR_SUCCESS;
 #else
-    Q_UNUSED(enabled);
-    Q_UNUSED(exePath);
-    return false;
+    QString autostartDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    if (autostartDir.isEmpty())
+        autostartDir = QDir::homePath() + QStringLiteral("/.config");
+    autostartDir += QStringLiteral("/autostart");
+    const QString desktopPath = autostartDir + QStringLiteral("/vox.desktop");
+
+    if (enabled) {
+        if (!QDir().mkpath(autostartDir))
+            return false;
+        QFile file(desktopPath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        const QByteArray contents = QStringLiteral(
+                                        "[Desktop Entry]\n"
+                                        "Type=Application\n"
+                                        "Name=Vox\n"
+                                        "Comment=Voice dictation app\n"
+                                        "Exec=\"%1\" --tray\n"
+                                        "Icon=vox\n"
+                                        "Terminal=false\n"
+                                        "X-GNOME-Autostart-enabled=true\n")
+                                        .arg(exePath)
+                                        .toUtf8();
+        const bool ok = (file.write(contents) == contents.size());
+        file.close();
+        return ok;
+    }
+
+    if (QFile::exists(desktopPath))
+        return QFile::remove(desktopPath);
+    return true;
 #endif
 }
 

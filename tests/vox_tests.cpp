@@ -1739,17 +1739,29 @@ private slots:
         AppConfig cfg = Store::defaultConfig();
         QCOMPARE(cfg.pttKey, QStringLiteral("rwin"));
         QCOMPARE(cfg.pttKey2, QStringLiteral("none"));
+        QCOMPARE(cfg.toggleHotkey, QStringLiteral("ctrl+alt+space"));
+        QCOMPARE(cfg.openHotkey, QStringLiteral("win+alt+v"));
         QCOMPARE(cfg.launchAtStartup, false);
 
         cfg.pttKey = QStringLiteral("apps");
         cfg.pttKey2 = QStringLiteral("mouse4");
+        cfg.toggleHotkey = QStringLiteral("alt+shift+space");
+        cfg.openHotkey = QStringLiteral("ctrl+alt+v");
         cfg.launchAtStartup = true;
         QVERIFY(store.saveConfig(cfg));
 
         const AppConfig reloaded = store.loadConfig();
         QCOMPARE(reloaded.pttKey, QStringLiteral("apps"));
         QCOMPARE(reloaded.pttKey2, QStringLiteral("mouse4"));
+        QCOMPARE(reloaded.toggleHotkey, QStringLiteral("alt+shift+space"));
+        QCOMPARE(reloaded.openHotkey, QStringLiteral("ctrl+alt+v"));
         QCOMPARE(reloaded.launchAtStartup, true);
+
+        QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("Super+Shift+D"), QString()), QStringLiteral("win+shift+d"));
+        QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("disabled"), QString()), QStringLiteral("none"));
+        QVERIFY(Store::normalizeHotkeyCombo(QStringLiteral("a"), QString()).isEmpty());
+        QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("ctrl+alt+space"), true), QStringLiteral("Ctrl+Alt+Space"));
+        QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("win+alt+v"), false), QStringLiteral("Super+Alt+V"));
     }
 
 #ifdef Q_OS_WIN
@@ -1773,6 +1785,12 @@ private slots:
         QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse5")), QStringLiteral("Mouse 5 (Forward)"));
         QVERIFY(WinHotkeys::isMouseButtonKey(QStringLiteral("mouse4")));
         QVERIFY(!WinHotkeys::isMouseButtonKey(QStringLiteral("capslock")));
+
+        unsigned int mods = 0;
+        unsigned int vk = 0;
+        QVERIFY(WinHotkeys::parseHotkeyCombo(QStringLiteral("ctrl+alt+space"), &mods, &vk));
+        QCOMPARE(vk, 0x20u);
+        QVERIFY(!WinHotkeys::parseHotkeyCombo(QStringLiteral("none"), &mods, &vk));
     }
 #endif
 
@@ -1869,6 +1887,8 @@ private slots:
 
         auto *transcribingBtn = item(window->contentItem(), QStringLiteral("previewTranscribingButton"));
         QVERIFY(transcribingBtn);
+        QTRY_VERIFY(transcribingBtn->isVisible() && transcribingBtn->width() > 0 && transcribingBtn->height() > 0);
+        QTest::qWait(40);
         const QPoint btnCenter =
             transcribingBtn->mapToScene(QPointF(transcribingBtn->width() * 0.5, transcribingBtn->height() * 0.5))
                 .toPoint();

@@ -80,6 +80,8 @@ struct AppConfig {
     int glowFadeMs = 1000;
     QString pttKey = QStringLiteral("rwin");
     QString pttKey2 = QStringLiteral("none");
+    QString toggleHotkey = QStringLiteral("ctrl+alt+space");
+    QString openHotkey = QStringLiteral("win+alt+v");
     bool launchAtStartup = false;
     QList<Mode> modes;
     QStringList vocabularyTerms;
@@ -124,6 +126,8 @@ public:
     static QString applyReplacements(const QString &text, const QList<ReplacementRule> &rules);
     static QString slugifyModeId(const QString &name);
     static const QStringList &allowedPttKeys();
+    static QString normalizeHotkeyCombo(const QString &combo, const QString &fallback);
+    static QString formatHotkeyDisplay(const QString &combo, bool windowsStyle = true);
 
 private:
     bool saveHistoryUnlocked(const QList<HistoryEntry> &entries, QString *error) const;

@@ -1,6 +1,8 @@
 #include "backend.h"
 #ifdef Q_OS_WIN
 #include "winhotkeys.h"
+#endif
+#ifdef VOX_HAS_TRAY
 #include "wintray.h"
 #endif
 
@@ -1233,11 +1235,21 @@ QString Backend::shortcutHint() const {
         if (!secondary.isEmpty() && !ptts.contains(secondary))
             ptts << secondary;
     }
+    const QString toggleLabel = (m_config.toggleHotkey != QLatin1String("none"))
+                                    ? Store::formatHotkeyDisplay(m_config.toggleHotkey, true)
+                                    : QString();
     if (ptts.isEmpty())
-        return QStringLiteral("Ctrl+Alt+Space");
-    return QStringLiteral("%1 (hold) / Ctrl+Alt+Space").arg(ptts.join(QStringLiteral(" / ")));
+        return toggleLabel.isEmpty() ? QStringLiteral("Disabled") : toggleLabel;
+    if (toggleLabel.isEmpty())
+        return QStringLiteral("%1 (hold)").arg(ptts.join(QStringLiteral(" / ")));
+    return QStringLiteral("%1 (hold) / %2").arg(ptts.join(QStringLiteral(" / ")), toggleLabel);
 #else
-    return QStringLiteral("Right Cmd / Right Option / Alt+Space");
+    const QString toggleLabel = (m_config.toggleHotkey != QLatin1String("none"))
+                                    ? Store::formatHotkeyDisplay(m_config.toggleHotkey, false)
+                                    : QString();
+    if (toggleLabel.isEmpty())
+        return QStringLiteral("Right Cmd / Right Option");
+    return QStringLiteral("Right Cmd / Right Option / %1").arg(toggleLabel);
 #endif
 }
 
@@ -1259,11 +1271,37 @@ void Backend::setPttKey2(const QString &key) {
     emit configChanged();
 }
 
+void Backend::setToggleHotkey(const QString &combo) {
+    const QString normalized = Store::normalizeHotkeyCombo(combo, QString());
+    if (normalized.isEmpty() || m_config.toggleHotkey == normalized)
+        return;
+    m_config.toggleHotkey = normalized;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setOpenHotkey(const QString &combo) {
+    const QString normalized = Store::normalizeHotkeyCombo(combo, QString());
+    if (normalized.isEmpty() || m_config.openHotkey == normalized)
+        return;
+    m_config.openHotkey = normalized;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setHotkeyWarning(const QString &warning) {
+    const QString trimmed = warning.trimmed();
+    if (m_hotkeyWarning == trimmed)
+        return;
+    m_hotkeyWarning = trimmed;
+    emit hotkeyWarningChanged();
+}
+
 void Backend::setLaunchAtStartup(bool enabled) {
     if (m_config.launchAtStartup == enabled)
         return;
     m_config.launchAtStartup = enabled;
-#ifdef Q_OS_WIN
+#ifdef VOX_HAS_TRAY
     WinTray::setLaunchAtStartup(enabled, QCoreApplication::applicationFilePath());
 #endif
     persistConfig();

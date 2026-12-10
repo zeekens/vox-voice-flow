@@ -1,14 +1,16 @@
 // vox — dictation desktop app and CLI powered by agy, codex, OpenAI, and Gemini.
 
 #include <QtGlobal>
-#ifdef Q_OS_WIN
+#ifdef VOX_HAS_TRAY
 #include <QApplication>
-#include <cstdio>
-#include <windows.h>
-#include "winhotkeys.h"
 #include "wintray.h"
 #else
 #include <QGuiApplication>
+#endif
+#ifdef Q_OS_WIN
+#include <cstdio>
+#include <windows.h>
+#include "winhotkeys.h"
 #endif
 #include <QIcon>
 #include <QKeySequence>
@@ -63,10 +65,13 @@ int main(int argc, char *argv[]) {
 
 #ifdef Q_OS_WIN
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+#else
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+#endif
+#ifdef VOX_HAS_TRAY
     QApplication app(argc, argv);
 #else
     QGuiApplication app(argc, argv);
-    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
 #endif
     app.setApplicationName(QStringLiteral("vox"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
@@ -132,11 +137,13 @@ int main(int argc, char *argv[]) {
 
 #ifdef Q_OS_WIN
     WinHotkeys hotkeys;
-    WinTray *tray = nullptr;
     if (shot.isEmpty()) {
-        hotkeys.install(backend.pttKey(), backend.pttKey2());
+        QObject::connect(&hotkeys, &WinHotkeys::hotkeyErrorChanged, &backend,
+                         [&backend](const QString &err) { backend.setHotkeyWarning(err); });
+        hotkeys.install(backend.pttKey(), backend.pttKey2(), backend.toggleHotkey(), backend.openHotkey());
+        backend.setHotkeyWarning(hotkeys.hotkeyError());
         QObject::connect(&backend, &Backend::configChanged, &hotkeys, [&hotkeys, &backend]() {
-            hotkeys.setPttKeys(backend.pttKey(), backend.pttKey2());
+            hotkeys.setHotkeys(backend.pttKey(), backend.pttKey2(), backend.toggleHotkey(), backend.openHotkey());
         });
         QObject::connect(&hotkeys, &WinHotkeys::pttPressed, &backend, [&backend]() {
             backend.handleHotkeyCommand(QStringLiteral("start"));
@@ -146,23 +153,29 @@ int main(int argc, char *argv[]) {
         });
         QObject::connect(&hotkeys, &WinHotkeys::toggleRequested, &backend, &Backend::toggleRecording);
         QObject::connect(&hotkeys, &WinHotkeys::openWindowRequested, &backend, &Backend::raiseRequested);
+    }
+#endif
 
-        if (WinTray::isSystemTrayAvailable()) {
-            app.setQuitOnLastWindowClosed(false);
-            tray = new WinTray(&backend, &app);
-            tray->show();
-            QObject::connect(tray, &WinTray::openRequested, &backend, &Backend::raiseRequested);
-            QObject::connect(tray, &WinTray::toggleDictationRequested, &backend, &Backend::toggleRecording);
-            QObject::connect(tray, &WinTray::quitRequested, &app, &QCoreApplication::quit);
-            QObject::connect(&backend, &Backend::notificationRequested, tray, &WinTray::showNotification);
-            if (mainWindow) {
-                mainWindow->setProperty("minimizeToTrayOnClose", true);
-            }
+#ifdef VOX_HAS_TRAY
+    WinTray *tray = nullptr;
+    if (shot.isEmpty() && WinTray::isSystemTrayAvailable()) {
+        app.setQuitOnLastWindowClosed(false);
+        tray = new WinTray(&backend, &app);
+        tray->show();
+        QObject::connect(tray, &WinTray::openRequested, &backend, &Backend::raiseRequested);
+        QObject::connect(tray, &WinTray::toggleDictationRequested, &backend, &Backend::toggleRecording);
+        QObject::connect(tray, &WinTray::quitRequested, &app, &QCoreApplication::quit);
+        QObject::connect(&backend, &Backend::notificationRequested, tray, &WinTray::showNotification);
+        if (mainWindow) {
+            mainWindow->setProperty("minimizeToTrayOnClose", true);
         }
+    }
+#endif
+
+    if (shot.isEmpty()) {
         QTimer::singleShot(300, &app, [&backend]() { backend.prewarmGlow(); });
         QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, []() { Pipeline::shutdownGlow(Store()); });
     }
-#endif
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

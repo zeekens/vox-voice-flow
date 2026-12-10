@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux (Ubuntu + Qt 6.8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build python3 fonts-dejavu-core \
+            libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
+            libdbus-1-dev libfontconfig1 libx11-dev
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'linux'
+          target: 'desktop'
+          modules: 'qtsvg'
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+      - name: Run Unit Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LD_LIBRARY_PATH: ${{ env.Qt6_DIR }}/lib
+          QT_PLUGIN_PATH: ${{ env.Qt6_DIR }}/plugins
+          QML_IMPORT_PATH: ${{ env.Qt6_DIR }}/qml
+        run: |
+          ctest --test-dir build --output-on-failure -V
+
+  windows:
+    name: Windows (MSVC 2022 + Qt 6.8)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtsvg qtmultimedia qtshadertools'
+
+      - name: Build
+        shell: pwsh
+        run: |
+          & .\bin\build.ps1 -QtRoot "$env:Qt6_DIR"
+
+      - name: Run Unit Tests
+        shell: pwsh
+        run: |
+          & .\bin\test.ps1 -QtRoot "$env:Qt6_DIR"
+
+      - name: Package Portable Bundle & Zip
+        shell: pwsh
+        run: |
+          & .\bin\package.ps1 -QtRoot "$env:Qt6_DIR" -Zip
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vox-windows-x64
+          path: dist/vox-0.1.0-windows-x64.zip

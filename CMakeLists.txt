@@ -13,6 +13,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui OpenGL Network Qml Quick QuickCont
 if(WIN32)
   find_package(Qt6 REQUIRED COMPONENTS Widgets Multimedia ShaderTools Svg)
 else()
+  find_package(Qt6 QUIET COMPONENTS Widgets Svg)
   find_package(LayerShellQt QUIET)
 endif()
 
@@ -24,9 +25,13 @@ if(NOT WIN32)
   list(REMOVE_ITEM vox_sources
     ${CMAKE_SOURCE_DIR}/src/winhotkeys.cpp
     ${CMAKE_SOURCE_DIR}/src/winhotkeys.h
-    ${CMAKE_SOURCE_DIR}/src/wintray.cpp
-    ${CMAKE_SOURCE_DIR}/src/wintray.h
   )
+  if(NOT Qt6Widgets_FOUND)
+    list(REMOVE_ITEM vox_sources
+      ${CMAKE_SOURCE_DIR}/src/wintray.cpp
+      ${CMAKE_SOURCE_DIR}/src/wintray.h
+    )
+  endif()
 endif()
 add_library(vox_core STATIC ${vox_sources})
 target_include_directories(vox_core PUBLIC src)
@@ -36,9 +41,19 @@ if(WIN32)
   target_link_libraries(vox_core PUBLIC
     Qt6::Widgets Qt6::Multimedia Qt6::Svg
     user32 dwmapi crypt32 advapi32 shell32 ole32)
-elseif(LayerShellQt_FOUND)
-  target_link_libraries(vox_core PUBLIC LayerShellQt::Interface)
-  target_compile_definitions(vox_core PUBLIC VOX_HAS_LAYERSHELL=1)
+  target_compile_definitions(vox_core PUBLIC VOX_HAS_TRAY=1)
+else()
+  if(Qt6Widgets_FOUND)
+    target_link_libraries(vox_core PUBLIC Qt6::Widgets)
+    target_compile_definitions(vox_core PUBLIC VOX_HAS_TRAY=1)
+  endif()
+  if(Qt6Svg_FOUND)
+    target_link_libraries(vox_core PUBLIC Qt6::Svg)
+  endif()
+  if(LayerShellQt_FOUND)
+    target_link_libraries(vox_core PUBLIC LayerShellQt::Interface)
+    target_compile_definitions(vox_core PUBLIC VOX_HAS_LAYERSHELL=1)
+  endif()
 endif()
 if(MSVC)
   target_compile_options(vox_core PUBLIC /W3 /utf-8 /DNOMINMAX)
