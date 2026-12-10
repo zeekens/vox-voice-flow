@@ -36,9 +36,9 @@ jobs:
       - name: Run Unit Tests
         env:
           QT_QPA_PLATFORM: offscreen
-          LD_LIBRARY_PATH: ${{ env.Qt6_DIR }}/lib
-          QT_PLUGIN_PATH: ${{ env.Qt6_DIR }}/plugins
-          QML_IMPORT_PATH: ${{ env.Qt6_DIR }}/qml
+          LD_LIBRARY_PATH: ${{ env.QT_ROOT_DIR }}/lib
+          QT_PLUGIN_PATH: ${{ env.QT_ROOT_DIR }}/plugins
+          QML_IMPORT_PATH: ${{ env.QT_ROOT_DIR }}/qml
         run: |
           ctest --test-dir build --output-on-failure -V
 
@@ -60,17 +60,17 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          & .\bin\build.ps1 -QtRoot "$env:Qt6_DIR"
+          & .\bin\build.ps1 -QtRoot "$env:QT_ROOT_DIR"
 
       - name: Run Unit Tests
         shell: pwsh
         run: |
-          & .\bin\test.ps1 -QtRoot "$env:Qt6_DIR"
+          & .\bin\test.ps1 -QtRoot "$env:QT_ROOT_DIR"
 
       - name: Package Portable Bundle & Zip
         shell: pwsh
         run: |
-          & .\bin\package.ps1 -QtRoot "$env:Qt6_DIR" -Zip
+          & .\bin\package.ps1 -QtRoot "$env:QT_ROOT_DIR" -Zip
 
       - name: Upload Windows Portable Artifact
         uses: actions/upload-artifact@v4
