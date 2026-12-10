@@ -1,6 +1,8 @@
 #include "backend.h"
 #ifdef Q_OS_WIN
 #include "winhotkeys.h"
+#endif
+#ifdef VOX_HAS_TRAY
 #include "wintray.h"
 #endif
 
@@ -17,6 +19,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSet>
+#include <QUrl>
 #include <QUuid>
 #include <QVariantMap>
 
@@ -58,8 +61,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     if (!m_config.openaiModel.trimmed().isEmpty() && !m_openaiModels.contains(m_config.openaiModel.trimmed()))
         m_openaiModels.prepend(m_config.openaiModel.trimmed());
 
-    m_geminiModels = {QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.5-flash-lite"),
-                      QStringLiteral("gemini-2.5-pro")};
+    m_geminiModels = {QStringLiteral("gemini-3.5-transcribe"), QStringLiteral("gemini-3.5-flash-lite"),
+                      QStringLiteral("gemini-3.8-flash"), QStringLiteral("gemini-2.5-flash"),
+                      QStringLiteral("gemini-4-hydrogen")};
     if (!m_config.geminiModel.trimmed().isEmpty() && !m_geminiModels.contains(m_config.geminiModel.trimmed()))
         m_geminiModels.prepend(m_config.geminiModel.trimmed());
 
@@ -363,6 +367,22 @@ qint64 Backend::totalRequests() const {
     for (const ModelUsageStats &s : m_usage)
         total += s.requests;
     return total;
+}
+
+QString Backend::openaiModelPriceHint() const {
+    const QString base = m_config.openaiBaseUrl.trimmed();
+    if (!base.isEmpty()) {
+        const QUrl url = base.contains(QLatin1String("://")) ? QUrl(base) : QUrl::fromUserInput(base);
+        const QString host = url.host().toLower();
+        if (host != QLatin1String("api.openai.com") && !host.endsWith(QLatin1String(".openai.com")))
+            return {};
+    }
+    return Pipeline::modelPriceHint(QStringLiteral("openai"), m_config.openaiModel);
+}
+
+QString Backend::geminiModelPriceHint() const {
+    const bool usesAudio = (m_config.transcriptionBackend == QLatin1String("gemini"));
+    return Pipeline::modelPriceHint(QStringLiteral("gemini"), m_config.geminiModel, usesAudio);
 }
 
 QVariantList Backend::replacements() const {
@@ -1215,11 +1235,21 @@ QString Backend::shortcutHint() const {
         if (!secondary.isEmpty() && !ptts.contains(secondary))
             ptts << secondary;
     }
+    const QString toggleLabel = (m_config.toggleHotkey != QLatin1String("none"))
+                                    ? Store::formatHotkeyDisplay(m_config.toggleHotkey, true)
+                                    : QString();
     if (ptts.isEmpty())
-        return QStringLiteral("Ctrl+Alt+Space");
-    return QStringLiteral("%1 (hold) / Ctrl+Alt+Space").arg(ptts.join(QStringLiteral(" / ")));
+        return toggleLabel.isEmpty() ? QStringLiteral("Disabled") : toggleLabel;
+    if (toggleLabel.isEmpty())
+        return QStringLiteral("%1 (hold)").arg(ptts.join(QStringLiteral(" / ")));
+    return QStringLiteral("%1 (hold) / %2").arg(ptts.join(QStringLiteral(" / ")), toggleLabel);
 #else
-    return QStringLiteral("Right Cmd / Right Option / Alt+Space");
+    const QString toggleLabel = (m_config.toggleHotkey != QLatin1String("none"))
+                                    ? Store::formatHotkeyDisplay(m_config.toggleHotkey, false)
+                                    : QString();
+    if (toggleLabel.isEmpty())
+        return QStringLiteral("Right Cmd / Right Option");
+    return QStringLiteral("Right Cmd / Right Option / %1").arg(toggleLabel);
 #endif
 }
 
@@ -1241,11 +1271,37 @@ void Backend::setPttKey2(const QString &key) {
     emit configChanged();
 }
 
+void Backend::setToggleHotkey(const QString &combo) {
+    const QString normalized = Store::normalizeHotkeyCombo(combo, QString());
+    if (normalized.isEmpty() || m_config.toggleHotkey == normalized)
+        return;
+    m_config.toggleHotkey = normalized;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setOpenHotkey(const QString &combo) {
+    const QString normalized = Store::normalizeHotkeyCombo(combo, QString());
+    if (normalized.isEmpty() || m_config.openHotkey == normalized)
+        return;
+    m_config.openHotkey = normalized;
+    persistConfig();
+    emit configChanged();
+}
+
+void Backend::setHotkeyWarning(const QString &warning) {
+    const QString trimmed = warning.trimmed();
+    if (m_hotkeyWarning == trimmed)
+        return;
+    m_hotkeyWarning = trimmed;
+    emit hotkeyWarningChanged();
+}
+
 void Backend::setLaunchAtStartup(bool enabled) {
     if (m_config.launchAtStartup == enabled)
         return;
     m_config.launchAtStartup = enabled;
-#ifdef Q_OS_WIN
+#ifdef VOX_HAS_TRAY
     WinTray::setLaunchAtStartup(enabled, QCoreApplication::applicationFilePath());
 #endif
     persistConfig();

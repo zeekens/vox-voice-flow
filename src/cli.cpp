@@ -3,7 +3,7 @@
 #include "agyworker.h"
 #include "pipeline.h"
 #include "store.h"
-#ifdef Q_OS_WIN
+#ifdef VOX_HAS_TRAY
 #include "wintray.h"
 #endif
 
@@ -442,6 +442,8 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("autoPaste"), config.autoPaste);
             obj.insert(QStringLiteral("pttKey"), config.pttKey);
             obj.insert(QStringLiteral("pttKey2"), config.pttKey2);
+            obj.insert(QStringLiteral("toggleHotkey"), config.toggleHotkey);
+            obj.insert(QStringLiteral("openHotkey"), config.openHotkey);
             obj.insert(QStringLiteral("launchAtStartup"), config.launchAtStartup);
             obj.insert(QStringLiteral("historyCount"), static_cast<int>(hist.size()));
             printJson(obj);
@@ -474,7 +476,7 @@ int runCli(int argc, char *argv[]) {
             const QString err = QStringLiteral(
                 "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|gemini-key|gemini-model|"
                 "agy-model|codex-model|glow|glow-intensity|glow-inset|glow-corner|glow-thickness|glow-orbit|"
-                "glow-fade|auto-paste|ptt-key|ptt-key-2|launch-at-startup> <value>");
+                "glow-fade|auto-paste|ptt-key|ptt-key-2|toggle-hotkey|open-hotkey|launch-at-startup> <value>");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
             else
@@ -590,9 +592,23 @@ int runCli(int argc, char *argv[]) {
                 return 1;
             }
             updated.pttKey2 = normalized;
+        } else if (key == QLatin1String("toggle-hotkey")) {
+            const QString normalized = Store::normalizeHotkeyCombo(val, QString());
+            if (normalized.isEmpty()) {
+                QTextStream(stderr) << "Invalid toggle-hotkey: " << val << "\n";
+                return 1;
+            }
+            updated.toggleHotkey = normalized;
+        } else if (key == QLatin1String("open-hotkey")) {
+            const QString normalized = Store::normalizeHotkeyCombo(val, QString());
+            if (normalized.isEmpty()) {
+                QTextStream(stderr) << "Invalid open-hotkey: " << val << "\n";
+                return 1;
+            }
+            updated.openHotkey = normalized;
         } else if (key == QLatin1String("launch-at-startup")) {
             updated.launchAtStartup = (val == QLatin1String("true") || val == QLatin1String("1") || val == QLatin1String("on"));
-#ifdef Q_OS_WIN
+#ifdef VOX_HAS_TRAY
             WinTray::setLaunchAtStartup(updated.launchAtStartup, QCoreApplication::applicationFilePath());
 #endif
         } else {

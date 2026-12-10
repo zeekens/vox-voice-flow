@@ -58,13 +58,17 @@ cmake --install build --prefix ~/.local
 
 Vox runs natively on Windows 10/11 (Qt 6.8+ MSVC + D3D11) without MSYS/WSL at runtime:
 
-- **Global shortcuts & tray**: primary + optional secondary hold-to-talk push-to-talk keys (`rwin`, `apps`, `rctrl`, `ralt`, `capslock`, `mouse4`, `mouse5`, `mouse3`, `f13`–`f24`, or `none`) via **Settings → Push-to-talk key / Second push-to-talk key** (or `vox set ptt-key <key>` / `vox set ptt-key-2 <key>`), **Ctrl+Alt+Space** to toggle recording, **Win+Alt+V** to open/focus Vox, and a system tray menu with optional sign-in autostart (`vox set launch-at-startup true`).
-- **Native integration**: in-process WASAPI `QAudioSource` capture, DPAPI-encrypted stored API keys, pre-warmed D3D11 QRhi storm overlay (`SUBSYSTEM:WINDOWS` binary with parent-console attach for CLI commands), and `SendInput` auto-paste.
+- **Global shortcuts & tray**: primary + optional secondary hold-to-talk keys/mouse buttons (`rwin`, `apps`, `rctrl`, `ralt`, `capslock`, `mouse4`, `mouse5`, `mouse3`, `f13`–`f24`, or `none`) via **Settings → Push-to-talk key / Second push-to-talk key** (or `vox set ptt-key <key>` / `vox set ptt-key-2 <key>`), customizable **toggle** (`ctrl+alt+space` via `vox set toggle-hotkey <combo>`) and **open** (`win+alt+v` via `vox set open-hotkey <combo>`) global hotkeys with conflict warnings, and a system tray menu with optional sign-in autostart (`vox set launch-at-startup true`, available on Linux/XDG as well when built with Qt Widgets).
+- **Native integration**: in-process WASAPI `QAudioSource` capture, DPAPI-encrypted stored API keys, pre-warmed D3D11 QRhi storm overlay (`SUBSYSTEM:WINDOWS` binary with parent-console attach for CLI commands), embedded multi-resolution `share\vox.ico`, and `SendInput` auto-paste.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File bin\build.ps1
 powershell -ExecutionPolicy Bypass -File bin\test.ps1
-powershell -ExecutionPolicy Bypass -File bin\package.ps1
+powershell -ExecutionPolicy Bypass -File bin\package.ps1 -Zip
+# Optional per-user Windows install (creates Start Menu shortcut & ARP entry):
+powershell -ExecutionPolicy Bypass -File bin\install.ps1
 # Run packaged desktop app:
 dist\vox\vox.exe
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs builds and unit tests continuously on both `ubuntu-latest` and `windows-latest`.

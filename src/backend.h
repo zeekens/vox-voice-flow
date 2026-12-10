@@ -49,15 +49,22 @@ class Backend : public QObject {
     Q_PROPERTY(QString glowPreviewPhase READ glowPreviewPhase NOTIFY glowPreviewChanged)
     Q_PROPERTY(QString pttKey READ pttKey NOTIFY configChanged)
     Q_PROPERTY(QString pttKey2 READ pttKey2 NOTIFY configChanged)
+    Q_PROPERTY(QString toggleHotkey READ toggleHotkey NOTIFY configChanged)
+    Q_PROPERTY(QString openHotkey READ openHotkey NOTIFY configChanged)
+    Q_PROPERTY(QString openHotkeyDisplay READ openHotkeyDisplay NOTIFY configChanged)
+    Q_PROPERTY(QString hotkeyWarning READ hotkeyWarning NOTIFY hotkeyWarningChanged)
     Q_PROPERTY(bool launchAtStartup READ launchAtStartup NOTIFY configChanged)
+    Q_PROPERTY(bool traySupported READ traySupported CONSTANT)
     Q_PROPERTY(bool isWindows READ isWindows CONSTANT)
 
     Q_PROPERTY(QStringList openaiModels READ openaiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(bool probingOpenaiModels READ probingOpenaiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(QString openaiProbeStatus READ openaiProbeStatus NOTIFY modelProbeChanged)
+    Q_PROPERTY(QString openaiModelPriceHint READ openaiModelPriceHint NOTIFY configChanged)
     Q_PROPERTY(QStringList geminiModels READ geminiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(bool probingGeminiModels READ probingGeminiModels NOTIFY modelProbeChanged)
     Q_PROPERTY(QString geminiProbeStatus READ geminiProbeStatus NOTIFY modelProbeChanged)
+    Q_PROPERTY(QString geminiModelPriceHint READ geminiModelPriceHint NOTIFY configChanged)
 
     Q_PROPERTY(QVariantList modes READ modes NOTIFY configChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
@@ -117,7 +124,19 @@ public:
     QString glowPreviewPhase() const { return m_glowPreviewPhase; }
     QString pttKey() const { return m_config.pttKey; }
     QString pttKey2() const { return m_config.pttKey2; }
+    QString toggleHotkey() const { return m_config.toggleHotkey; }
+    QString openHotkey() const { return m_config.openHotkey; }
+    QString openHotkeyDisplay() const { return Store::formatHotkeyDisplay(m_config.openHotkey, true); }
+    QString hotkeyWarning() const { return m_hotkeyWarning; }
+    void setHotkeyWarning(const QString &warning);
     bool launchAtStartup() const { return m_config.launchAtStartup; }
+    bool traySupported() const {
+#ifdef VOX_HAS_TRAY
+        return true;
+#else
+        return false;
+#endif
+    }
     bool isWindows() const {
 #ifdef Q_OS_WIN
         return true;
@@ -129,9 +148,11 @@ public:
     QStringList openaiModels() const { return m_openaiModels; }
     bool probingOpenaiModels() const { return m_probingOpenaiModels; }
     QString openaiProbeStatus() const { return m_openaiProbeStatus; }
+    QString openaiModelPriceHint() const;
     QStringList geminiModels() const { return m_geminiModels; }
     bool probingGeminiModels() const { return m_probingGeminiModels; }
     QString geminiProbeStatus() const { return m_geminiProbeStatus; }
+    QString geminiModelPriceHint() const;
 
     QVariantList modes() const;
     QVariantList history() const;
@@ -185,6 +206,8 @@ public:
                                            double borderScale, double orbitSpeed, int fadeMs);
     Q_INVOKABLE void setPttKey(const QString &key);
     Q_INVOKABLE void setPttKey2(const QString &key);
+    Q_INVOKABLE void setToggleHotkey(const QString &combo);
+    Q_INVOKABLE void setOpenHotkey(const QString &combo);
     Q_INVOKABLE void setLaunchAtStartup(bool enabled);
     Q_INVOKABLE void probeOpenaiModels(const QString &apiKeyInput = {}, const QString &baseUrlInput = {});
     Q_INVOKABLE void probeGeminiModels(const QString &apiKeyInput = {});
@@ -214,6 +237,7 @@ signals:
     void modelProbeChanged();
     void raiseRequested();
     void notificationRequested(const QString &title, const QString &body, int timeoutMs);
+    void hotkeyWarningChanged();
 
 private:
     void persistConfig();
@@ -255,6 +279,7 @@ private:
     bool m_glowPreviewActive = false;
     QString m_glowPreviewPhase = QStringLiteral("listening");
     bool m_glowListeningSent = false;
+    QString m_hotkeyWarning;
 
     QNetworkAccessManager m_probeNam;
     QStringList m_openaiModels;

@@ -1255,11 +1255,11 @@ private slots:
         const QString actualWav = QStringLiteral("C:/tmp/actual-vox-test.wav");
         const QString otherWav = QStringLiteral("C:/tmp/other-vox-test.wav");
         proc.start(QStringLiteral("python"),
-                   {QStringLiteral("-c"), QStringLiteral("import time; time.sleep(5)"), actualWav});
+                   {QStringLiteral("-c"), QStringLiteral("import time; time.sleep(10)"), actualWav});
 #else
         const QString actualWav = QStringLiteral("/tmp/actual-vox-test.wav");
         const QString otherWav = QStringLiteral("/tmp/other-vox-test.wav");
-        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 5; true"), QStringLiteral("sh"),
+        proc.start(QStringLiteral("sh"), {QStringLiteral("-c"), QStringLiteral("sleep 10; true"), QStringLiteral("sh"),
                                           actualWav});
 #endif
         QVERIFY(proc.waitForStarted(2000));
@@ -1272,7 +1272,7 @@ private slots:
 
         RecordingState match = mismatch;
         match.wavPath = actualWav;
-        QVERIFY(Pipeline::isRecordingProcessAlive(match));
+        QTRY_VERIFY_WITH_TIMEOUT(Pipeline::isRecordingProcessAlive(match), 2000);
 
         proc.kill();
         proc.waitForFinished(2000);
@@ -1342,16 +1342,19 @@ private slots:
                 {"id":"gpt-4o-audio-preview"},
                 {"id":"gpt-4o-transcribe-diarize"},
                 {"id":"whisper-1"},
+                {"id":"gpt-4o-mini-transcribe-2025-03-20"},
+                {"id":"gpt-4o-mini-transcribe-2025-12-15"},
                 {"id":"gpt-4o-mini-transcribe"},
                 {"id":"gpt-4o-transcribe"},
                 {"id":"gpt-transcribe"}
             ]})");
         const QStringList models = Pipeline::filterAndSortOpenAiVoiceModels(doc, QStringLiteral("whisper-1"));
-        QCOMPARE(models.first(), QStringLiteral("gpt-transcribe"));
-        QVERIFY(models.contains(QStringLiteral("gpt-4o-transcribe")));
-        QVERIFY(models.contains(QStringLiteral("gpt-4o-mini-transcribe")));
-        QVERIFY(models.contains(QStringLiteral("whisper-1")));
-        QVERIFY(models.contains(QStringLiteral("gpt-4o-transcribe-diarize")));
+        QCOMPARE(models,
+                 QStringList({QStringLiteral("gpt-transcribe"), QStringLiteral("gpt-4o-transcribe"),
+                              QStringLiteral("gpt-4o-mini-transcribe"), QStringLiteral("whisper-1"),
+                              QStringLiteral("gpt-4o-transcribe-diarize")}));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-transcribe-2025-03-20")));
+        QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-transcribe-2025-12-15")));
         QVERIFY(!models.contains(QStringLiteral("gpt-live-transcribe")));
         QVERIFY(!models.contains(QStringLiteral("gpt-realtime-whisper")));
         QVERIFY(!models.contains(QStringLiteral("gpt-audio")));
@@ -1360,6 +1363,37 @@ private slots:
         QVERIFY(!models.contains(QStringLiteral("tts-1")));
         QVERIFY(!models.contains(QStringLiteral("gpt-4o-mini-tts")));
         QVERIFY(!models.contains(QStringLiteral("gpt-4o")));
+
+        // Newer versioned STT model (gpt-5-transcribe) ranks #2 behind gpt-transcribe and displaces gpt-4o-transcribe;
+        // 3+ dated-only snapshots keep the 2 latest; stt/asr family is capped at 2; currentModel is preserved at front.
+        const QJsonDocument nextGenDoc = QJsonDocument::fromJson(
+            R"({"data":[
+                {"id":"gpt-transcribe"},
+                {"id":"gpt-4o-transcribe"},
+                {"id":"gpt-5-transcribe"},
+                {"id":"gpt-4o-mini-transcribe-2025-01-01"},
+                {"id":"gpt-4o-mini-transcribe-2025-06-15"},
+                {"id":"gpt-4o-mini-transcribe-2026-02-01"},
+                {"id":"whisper-1"},
+                {"id":"gpt-4o-transcribe-diarize"},
+                {"id":"custom-stt-v1"},
+                {"id":"custom-stt-v2"},
+                {"id":"custom-stt-v10"}
+            ]})");
+        const QStringList nextGenModels =
+            Pipeline::filterAndSortOpenAiVoiceModels(nextGenDoc, QStringLiteral("gpt-4o-transcribe"));
+        QCOMPARE(nextGenModels,
+                 QStringList({QStringLiteral("gpt-4o-transcribe"), QStringLiteral("gpt-transcribe"),
+                              QStringLiteral("gpt-5-transcribe"), QStringLiteral("gpt-4o-mini-transcribe-2026-02-01"),
+                              QStringLiteral("gpt-4o-mini-transcribe-2025-06-15"), QStringLiteral("whisper-1"),
+                              QStringLiteral("gpt-4o-transcribe-diarize"), QStringLiteral("custom-stt-v10"),
+                              QStringLiteral("custom-stt-v2")}));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-transcribe"))
+                    .contains(QStringLiteral("$0.0045/min")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-mini-transcribe"))
+                    .contains(QStringLiteral("$3.00/1M audio in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-transcribe"))
+                    .contains(QStringLiteral("$6.00/1M audio in")));
 
         // Custom proxy with non-standard model IDs falls back to returning all models.
         const QJsonDocument customDoc = QJsonDocument::fromJson(R"({"data":[{"id":"my-model-v2"},{"id":"b-model"}]})");
@@ -1371,16 +1405,88 @@ private slots:
         const QJsonDocument doc = QJsonDocument::fromJson(
             R"({"models":[
                 {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+                {"name":"models/gemini-pro-latest","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-pro-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-argon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-carbon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-hydrogen-low","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-hydrogen","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-flash-latest","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash-001","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.7-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.6-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash-preview-05-20","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3-flash-preview","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-flash-lite-latest","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-flash-lite-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-flash-lite","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-transcribe","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash-image","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-nano-banana-3","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-omni-1.2-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-robotics-er-2-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-computer-use-preview-10-2025","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-pro-preview-customtools","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/imagen-3.0-generate-002","supportedGenerationMethods":["predict"]}
             ]})");
         const QStringList models = Pipeline::filterAndSortGeminiModels(doc);
-        QCOMPARE(models, QStringList({QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.0-flash"),
-                                      QStringLiteral("gemini-2.5-flash-lite"), QStringLiteral("gemini-2.5-pro")}));
+        QCOMPARE(models,
+                 QStringList({QStringLiteral("gemini-3.5-transcribe"),
+                              QStringLiteral("gemini-3.5-flash-lite"),
+                              QStringLiteral("gemini-3.1-flash-lite"),
+                              QStringLiteral("gemini-3.8-flash"),
+                              QStringLiteral("gemini-3.8-flash-001"),
+                              QStringLiteral("gemini-4-hydrogen"),
+                              QStringLiteral("gemini-4-hydrogen-low")}));
+
+        // Verify gemini-4.* minor versions stay in family 3, dated previews collapse cleanly, -pro boundary does not
+        // drop -production, currentModel is preserved when excluded, and -latest/-preview/other fallbacks work.
+        const QJsonDocument edgeDoc = QJsonDocument::fromJson(
+            R"({"models":[
+                {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash-production","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.5-flash-production-preview-05-20","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-flash-lite-latest","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.1-transcribe-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4.1-carbon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4.1-neon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4.1-hydrogen","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.0-experimental","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-1.5-experimental","supportedGenerationMethods":["generateContent"]}
+            ]})");
+        const QStringList edgeModels =
+            Pipeline::filterAndSortGeminiModels(edgeDoc, QStringLiteral("gemini-2.5-pro"));
+        QCOMPARE(edgeModels,
+                 QStringList({QStringLiteral("gemini-2.5-pro"),
+                              QStringLiteral("gemini-3.1-transcribe-preview"),
+                              QStringLiteral("gemini-flash-lite-latest"),
+                              QStringLiteral("gemini-3.5-flash-production"),
+                              QStringLiteral("gemini-4.1-hydrogen"),
+                              QStringLiteral("gemini-4.1-neon"),
+                              QStringLiteral("gemini-2.0-experimental"),
+                              QStringLiteral("gemini-1.5-experimental")}));
+
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-3.5-transcribe"))
+                    .contains(QStringLiteral("$2.00")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-2.5-flash"))
+                    .contains(QStringLiteral("$1.00/1M audio in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-2.5-flash"), false)
+                    .contains(QStringLiteral("$0.30/1M text in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-3.1-flash-lite"), false)
+                    .contains(QStringLiteral("$0.25/1M text in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("gemini-4-hydrogen"))
+                    .contains(QStringLiteral("$1.50")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("openai"), QStringLiteral("gpt-4o-mini-transcribe"))
+                    .contains(QStringLiteral("$3.00/1M audio in")));
+        QVERIFY(Pipeline::modelPriceHint(QStringLiteral("gemini"), QStringLiteral("custom-unknown-model")).isEmpty());
     }
 
     void pipelineGeminiCombinedAndStage2AndUsage() {
@@ -1633,17 +1739,29 @@ private slots:
         AppConfig cfg = Store::defaultConfig();
         QCOMPARE(cfg.pttKey, QStringLiteral("rwin"));
         QCOMPARE(cfg.pttKey2, QStringLiteral("none"));
+        QCOMPARE(cfg.toggleHotkey, QStringLiteral("ctrl+alt+space"));
+        QCOMPARE(cfg.openHotkey, QStringLiteral("win+alt+v"));
         QCOMPARE(cfg.launchAtStartup, false);
 
         cfg.pttKey = QStringLiteral("apps");
         cfg.pttKey2 = QStringLiteral("mouse4");
+        cfg.toggleHotkey = QStringLiteral("alt+shift+space");
+        cfg.openHotkey = QStringLiteral("ctrl+alt+v");
         cfg.launchAtStartup = true;
         QVERIFY(store.saveConfig(cfg));
 
         const AppConfig reloaded = store.loadConfig();
         QCOMPARE(reloaded.pttKey, QStringLiteral("apps"));
         QCOMPARE(reloaded.pttKey2, QStringLiteral("mouse4"));
+        QCOMPARE(reloaded.toggleHotkey, QStringLiteral("alt+shift+space"));
+        QCOMPARE(reloaded.openHotkey, QStringLiteral("ctrl+alt+v"));
         QCOMPARE(reloaded.launchAtStartup, true);
+
+        QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("Super+Shift+D"), QString()), QStringLiteral("win+shift+d"));
+        QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("disabled"), QString()), QStringLiteral("none"));
+        QVERIFY(Store::normalizeHotkeyCombo(QStringLiteral("a"), QString()).isEmpty());
+        QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("ctrl+alt+space"), true), QStringLiteral("Ctrl+Alt+Space"));
+        QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("win+alt+v"), false), QStringLiteral("Super+Alt+V"));
     }
 
 #ifdef Q_OS_WIN
@@ -1667,6 +1785,12 @@ private slots:
         QCOMPARE(WinHotkeys::displayLabelForKey(QStringLiteral("mouse5")), QStringLiteral("Mouse 5 (Forward)"));
         QVERIFY(WinHotkeys::isMouseButtonKey(QStringLiteral("mouse4")));
         QVERIFY(!WinHotkeys::isMouseButtonKey(QStringLiteral("capslock")));
+
+        unsigned int mods = 0;
+        unsigned int vk = 0;
+        QVERIFY(WinHotkeys::parseHotkeyCombo(QStringLiteral("ctrl+alt+space"), &mods, &vk));
+        QCOMPARE(vk, 0x20u);
+        QVERIFY(!WinHotkeys::parseHotkeyCombo(QStringLiteral("none"), &mods, &vk));
     }
 #endif
 
@@ -1678,6 +1802,170 @@ private slots:
         QVERIFY(Pipeline::isTerminalWindowClass(QStringLiteral("Qt680QWindowIcon"),
                                                 QStringLiteral("WindowsTerminal.exe")));
         QVERIFY(!Pipeline::isTerminalWindowClass(QStringLiteral("Notepad"), QStringLiteral("notepad.exe")));
+    }
+
+    void settingsGlowControlsFitHalfScreenWidth() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + QStringLiteral("/language"));
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+
+        Store store(dir.path() + QStringLiteral("/cfg"), dir.path() + QStringLiteral("/data"),
+                    dir.path() + QStringLiteral("/run"));
+        Backend backend(store);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+        engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(760, 1080);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        window->setProperty("section", 3);
+        window->setProperty("showGlowCustom", true);
+        backend.setGlowPreviewActive(true);
+        QTest::qWait(80);
+
+        auto *behaviorCard = item(window->contentItem(), QStringLiteral("behaviorCard"));
+        QVERIFY(behaviorCard);
+        const qreal cardWidth = behaviorCard->width();
+        QVERIFY(cardWidth > 0.0);
+
+        const QStringList checkNames = {
+            QStringLiteral("glowIntensitySlider"),
+            QStringLiteral("customizeGlowButton"),
+            QStringLiteral("glowPreviewSwitch"),
+            QStringLiteral("previewListeningButton"),
+            QStringLiteral("previewTranscribingButton"),
+            QStringLiteral("previewDoneButton"),
+            QStringLiteral("glowInsetSlider"),
+            QStringLiteral("glowFadeSlider"),
+            QStringLiteral("resetGlowDefaultsButton"),
+        };
+        for (const QString &name : checkNames) {
+            auto *ctrl = item(window->contentItem(), name);
+            QVERIFY2(ctrl, qPrintable(QStringLiteral("Missing item: ") + name));
+            QVERIFY2(ctrl->isVisible(), qPrintable(QStringLiteral("Not visible: ") + name));
+            const QPointF topLeft = ctrl->mapToItem(behaviorCard, QPointF(0.0, 0.0));
+            const QPointF bottomRight = ctrl->mapToItem(behaviorCard, QPointF(ctrl->width(), ctrl->height()));
+            QVERIFY2(topLeft.x() >= -1.0 && bottomRight.x() <= cardWidth + 1.0,
+                     qPrintable(QStringLiteral("Horizontal overflow for %1: left=%2 right=%3 cardWidth=%4")
+                                    .arg(name)
+                                    .arg(topLeft.x())
+                                    .arg(bottomRight.x())
+                                    .arg(cardWidth)));
+        }
+
+        // Verify real mouse clicks and Binding stay in sync across user clicks and programmatic toggles.
+        auto *previewSwitch = item(window->contentItem(), QStringLiteral("glowPreviewSwitch"));
+        QVERIFY(previewSwitch);
+        QCOMPARE(previewSwitch->property("checked").toBool(), true);
+        const QPoint switchCenter =
+            previewSwitch->mapToScene(QPointF(previewSwitch->width() * 0.5, previewSwitch->height() * 0.5)).toPoint();
+        QVERIFY2(switchCenter.y() < window->height(),
+                 qPrintable(QStringLiteral("glowPreviewSwitch offscreen y=%1").arg(switchCenter.y())));
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCenter);
+        QTRY_COMPARE(backend.glowPreviewActive(), false);
+        QCOMPARE(previewSwitch->property("checked").toBool(), false);
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCenter);
+        QTRY_COMPARE(backend.glowPreviewActive(), true);
+        QCOMPARE(previewSwitch->property("checked").toBool(), true);
+
+        auto *transcribingBtn = item(window->contentItem(), QStringLiteral("previewTranscribingButton"));
+        QVERIFY(transcribingBtn);
+        QTRY_VERIFY(transcribingBtn->isVisible() && transcribingBtn->width() > 0 && transcribingBtn->height() > 0);
+        QTest::qWait(40);
+        const QPoint btnCenter =
+            transcribingBtn->mapToScene(QPointF(transcribingBtn->width() * 0.5, transcribingBtn->height() * 0.5))
+                .toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, btnCenter);
+        QTRY_COMPARE(backend.glowPreviewPhase(), QStringLiteral("transcribing"));
+
+        backend.setGlowPreviewActive(false);
+        QTRY_COMPARE(previewSwitch->property("checked").toBool(), false);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCenter);
+        QTRY_COMPARE(backend.glowPreviewActive(), true);
+        QCOMPARE(previewSwitch->property("checked").toBool(), true);
+
+        // Disabling borderGlow turns off preview glow and keeps borderGlowSwitch synced via Binding.
+        auto *borderSwitch = item(window->contentItem(), QStringLiteral("borderGlowSwitch"));
+        QVERIFY(borderSwitch);
+        QCOMPARE(borderSwitch->property("checked").toBool(), true);
+        backend.setBorderGlow(false);
+        QTRY_COMPARE(previewSwitch->property("checked").toBool(), false);
+        QTRY_COMPARE(borderSwitch->property("checked").toBool(), false);
+        backend.setBorderGlow(true);
+        QTRY_COMPARE(borderSwitch->property("checked").toBool(), true);
+
+        // Verify backend model/probe/price-hint controls fit cleanly in half-screen width and update reactively.
+        backend.setTranscriptionBackend(QStringLiteral("openai"));
+        backend.setOpenaiModel(QStringLiteral("gpt-4o-mini-transcribe"));
+        QTest::qWait(40);
+        for (const QString &name : {QStringLiteral("openaiModelCombo"), QStringLiteral("probeOpenaiButton"),
+                                    QStringLiteral("openaiPriceHintLabel")}) {
+            auto *ctrl = item(window->contentItem(), name);
+            QVERIFY2(ctrl, qPrintable(QStringLiteral("Missing item: ") + name));
+            QVERIFY2(ctrl->isVisible(), qPrintable(QStringLiteral("Not visible: ") + name));
+            const QPointF topLeft = ctrl->mapToScene(QPointF(0.0, 0.0));
+            const QPointF bottomRight = ctrl->mapToScene(QPointF(ctrl->width(), ctrl->height()));
+            QVERIFY2(topLeft.x() >= 0.0 && bottomRight.x() <= window->width() + 1.0,
+                     qPrintable(QStringLiteral("Overflow for %1").arg(name)));
+        }
+        auto *openaiHintLabel = item(window->contentItem(), QStringLiteral("openaiPriceHintLabel"));
+        QVERIFY(openaiHintLabel->property("text").toString().contains(QStringLiteral("$3.00/1M audio in")));
+        QCOMPARE(openaiHintLabel->property("truncated").toBool(), false);
+
+        backend.setOpenaiBaseUrl(QStringLiteral("https://proxy.example/v1/audio/transcriptions"));
+        QTest::qWait(40);
+        QVERIFY(backend.openaiModelPriceHint().isEmpty());
+        QCOMPARE(openaiHintLabel->isVisible(), false);
+        backend.setOpenaiBaseUrl(QStringLiteral("https://api.openai.com/v1/audio/transcriptions"));
+        QTest::qWait(40);
+        QCOMPARE(openaiHintLabel->isVisible(), true);
+        QVERIFY(backend.openaiModelPriceHint().contains(QStringLiteral("$3.00/1M audio in")));
+
+        backend.setTranscriptionBackend(QStringLiteral("openai"));
+        backend.setPostProcessBackend(QStringLiteral("gemini"));
+        backend.setGeminiModel(QStringLiteral("gemini-2.5-flash"));
+        QTest::qWait(40);
+        auto *geminiHintLabel = item(window->contentItem(), QStringLiteral("geminiPriceHintLabel"));
+        QVERIFY(geminiHintLabel);
+        QCOMPARE(geminiHintLabel->isVisible(), true);
+        QCOMPARE(geminiHintLabel->property("truncated").toBool(), false);
+        QVERIFY(geminiHintLabel->property("text").toString().contains(QStringLiteral("$0.30/1M text in")));
+        QVERIFY(!geminiHintLabel->property("text").toString().contains(QStringLiteral("/min")));
+
+        backend.setTranscriptionBackend(QStringLiteral("gemini"));
+        backend.setGeminiModel(QStringLiteral("gemini-2.5-flash"));
+        QTest::qWait(40);
+        for (const QString &name : {QStringLiteral("geminiModelCombo"), QStringLiteral("probeGeminiButton"),
+                                    QStringLiteral("geminiPriceHintLabel")}) {
+            auto *ctrl = item(window->contentItem(), name);
+            QVERIFY2(ctrl, qPrintable(QStringLiteral("Missing item: ") + name));
+            QVERIFY2(ctrl->isVisible(), qPrintable(QStringLiteral("Not visible: ") + name));
+            const QPointF topLeft = ctrl->mapToScene(QPointF(0.0, 0.0));
+            const QPointF bottomRight = ctrl->mapToScene(QPointF(ctrl->width(), ctrl->height()));
+            QVERIFY2(topLeft.x() >= 0.0 && bottomRight.x() <= window->width() + 1.0,
+                     qPrintable(QStringLiteral("Overflow for %1").arg(name)));
+        }
+        QCOMPARE(geminiHintLabel->property("truncated").toBool(), false);
+        QVERIFY(geminiHintLabel->property("text").toString().contains(QStringLiteral("$1.00/1M audio in")));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 };
 

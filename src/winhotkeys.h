@@ -13,23 +13,32 @@ public:
     ~WinHotkeys() override;
 
     bool install(const QString &pttKeyName = QStringLiteral("rwin"),
-                 const QString &pttKey2Name = QStringLiteral("none"));
+                 const QString &pttKey2Name = QStringLiteral("none"),
+                 const QString &toggleHotkey = QStringLiteral("ctrl+alt+space"),
+                 const QString &openHotkey = QStringLiteral("win+alt+v"));
     void uninstall();
 
     QString pttKey() const { return m_pttKey; }
     QString pttKey2() const { return m_pttKey2; }
+    QString toggleHotkey() const { return m_toggleHotkey; }
+    QString openHotkey() const { return m_openHotkey; }
+    QString hotkeyError() const { return m_hotkeyError; }
     void setPttKey(const QString &keyName);
     void setPttKeys(const QString &primaryKey, const QString &secondaryKey);
+    void setHotkeys(const QString &primaryKey, const QString &secondaryKey,
+                    const QString &toggleHotkey, const QString &openHotkey);
 
     static unsigned int virtualKeyForName(const QString &name);
     static QString displayLabelForKey(const QString &name);
     static bool isMouseButtonKey(const QString &name);
+    static bool parseHotkeyCombo(const QString &combo, unsigned int *outModifiers, unsigned int *outVk);
 
 signals:
     void pttPressed();
     void pttReleased();
     void toggleRequested();
     void openWindowRequested();
+    void hotkeyErrorChanged(const QString &error);
 
 private:
 #ifdef Q_OS_WIN
@@ -38,6 +47,7 @@ private:
     static long long __stdcall hotkeyWndProc(void *hwnd, unsigned int msg, unsigned long long wParam,
                                              long long lParam);
     void updateHooks();
+    void registerGlobalHotkeys();
     bool handlePttEvent(unsigned int vk, bool isDown, bool isUp);
     void createMessageWindow();
     void destroyMessageWindow();
@@ -53,4 +63,7 @@ private:
 #endif
     QString m_pttKey = QStringLiteral("rwin");
     QString m_pttKey2 = QStringLiteral("none");
+    QString m_toggleHotkey = QStringLiteral("ctrl+alt+space");
+    QString m_openHotkey = QStringLiteral("win+alt+v");
+    QString m_hotkeyError;
 };

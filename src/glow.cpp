@@ -392,7 +392,6 @@ int runGlowOverlay(int argc, char *argv[]) {
     idleExitTimer.setSingleShot(true);
     idleExitTimer.setInterval(idleTimeoutMs);
     QObject::connect(&idleExitTimer, &QTimer::timeout, &app, [&]() {
-#ifdef Q_OS_WIN
         QLocalSocket guiProbe;
         guiProbe.connectToServer(store.socketPath());
         if (guiProbe.waitForConnected(40)) {
@@ -400,7 +399,6 @@ int runGlowOverlay(int argc, char *argv[]) {
             idleExitTimer.start();
             return;
         }
-#endif
         app.quit();
     });
 

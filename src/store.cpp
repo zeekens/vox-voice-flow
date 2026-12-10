@@ -183,6 +183,92 @@ const QStringList &Store::allowedPttKeys() {
     return keys;
 }
 
+QString Store::normalizeHotkeyCombo(const QString &combo, const QString &fallback) {
+    const QString raw = combo.trimmed().toLower();
+    if (raw.isEmpty())
+        return fallback;
+    if (raw == QLatin1String("none") || raw == QLatin1String("disabled"))
+        return QStringLiteral("none");
+
+    const QStringList parts = raw.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+    bool hasCtrl = false;
+    bool hasAlt = false;
+    bool hasShift = false;
+    bool hasWin = false;
+    QString keyPart;
+
+    for (const QString &rawPart : parts) {
+        const QString p = rawPart.trimmed();
+        if (p.isEmpty())
+            continue;
+        if (p == QLatin1String("ctrl") || p == QLatin1String("control")) {
+            hasCtrl = true;
+        } else if (p == QLatin1String("alt")) {
+            hasAlt = true;
+        } else if (p == QLatin1String("shift")) {
+            hasShift = true;
+        } else if (p == QLatin1String("win") || p == QLatin1String("super") || p == QLatin1String("meta")) {
+            hasWin = true;
+        } else if (keyPart.isEmpty()) {
+            keyPart = p;
+        } else {
+            return fallback;
+        }
+    }
+
+    if (!(hasCtrl || hasAlt || hasShift || hasWin) || keyPart.isEmpty())
+        return fallback;
+
+    bool validKey = (keyPart == QLatin1String("space"));
+    if (!validKey && keyPart.size() == 1) {
+        const QChar c = keyPart.at(0);
+        validKey = (c >= QLatin1Char('a') && c <= QLatin1Char('z'))
+                   || (c >= QLatin1Char('0') && c <= QLatin1Char('9'));
+    }
+    if (!validKey && keyPart.startsWith(QLatin1Char('f'))) {
+        bool ok = false;
+        const int num = keyPart.mid(1).toInt(&ok);
+        validKey = ok && num >= 1 && num <= 24;
+    }
+    if (!validKey)
+        return fallback;
+
+    QStringList canonical;
+    if (hasCtrl)
+        canonical << QStringLiteral("ctrl");
+    if (hasWin)
+        canonical << QStringLiteral("win");
+    if (hasAlt)
+        canonical << QStringLiteral("alt");
+    if (hasShift)
+        canonical << QStringLiteral("shift");
+    canonical << keyPart;
+    return canonical.join(QLatin1Char('+'));
+}
+
+QString Store::formatHotkeyDisplay(const QString &combo, bool windowsStyle) {
+    const QString norm = normalizeHotkeyCombo(combo, QString());
+    if (norm.isEmpty() || norm == QLatin1String("none"))
+        return QStringLiteral("Disabled");
+
+    QStringList out;
+    for (const QString &part : norm.split(QLatin1Char('+'), Qt::SkipEmptyParts)) {
+        if (part == QLatin1String("ctrl"))
+            out << QStringLiteral("Ctrl");
+        else if (part == QLatin1String("alt"))
+            out << QStringLiteral("Alt");
+        else if (part == QLatin1String("shift"))
+            out << QStringLiteral("Shift");
+        else if (part == QLatin1String("win"))
+            out << (windowsStyle ? QStringLiteral("Win") : QStringLiteral("Super"));
+        else if (part == QLatin1String("space"))
+            out << QStringLiteral("Space");
+        else
+            out << part.toUpper();
+    }
+    return out.join(QLatin1Char('+'));
+}
+
 QList<Mode> Store::defaultModes() {
     return {
         {QStringLiteral("clean"),
@@ -339,6 +425,16 @@ AppConfig Store::loadConfig() const {
             allowedPttKeys(),
             QStringLiteral("none"));
     }
+    if (obj.contains(QStringLiteral("toggleHotkey"))) {
+        config.toggleHotkey = normalizeHotkeyCombo(
+            obj.value(QStringLiteral("toggleHotkey")).toString(config.toggleHotkey),
+            QStringLiteral("ctrl+alt+space"));
+    }
+    if (obj.contains(QStringLiteral("openHotkey"))) {
+        config.openHotkey = normalizeHotkeyCombo(
+            obj.value(QStringLiteral("openHotkey")).toString(config.openHotkey),
+            QStringLiteral("win+alt+v"));
+    }
     if (obj.contains(QStringLiteral("launchAtStartup")))
         config.launchAtStartup = obj.value(QStringLiteral("launchAtStartup")).toBool(false);
 
@@ -414,6 +510,8 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("glowFadeMs"), qBound(200, config.glowFadeMs, 2500));
     obj.insert(QStringLiteral("pttKey"), config.pttKey);
     obj.insert(QStringLiteral("pttKey2"), config.pttKey2);
+    obj.insert(QStringLiteral("toggleHotkey"), config.toggleHotkey);
+    obj.insert(QStringLiteral("openHotkey"), config.openHotkey);
     obj.insert(QStringLiteral("launchAtStartup"), config.launchAtStartup);
 
     QJsonArray modesArray;
