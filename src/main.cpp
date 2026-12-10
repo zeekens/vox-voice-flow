@@ -116,8 +116,11 @@ int main(int argc, char *argv[]) {
         return 1;
 
     auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-    if (mainWindow && startInTray && shot.isEmpty())
-        mainWindow->hide();
+    if (mainWindow) {
+        mainWindow->setIcon(app.windowIcon());
+        if (startInTray && shot.isEmpty())
+            mainWindow->hide();
+    }
 
     QObject::connect(&backend, &Backend::raiseRequested, &app, [mainWindow]() {
         if (mainWindow) {
