@@ -17,6 +17,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSet>
+#include <QUrl>
 #include <QUuid>
 #include <QVariantMap>
 
@@ -58,8 +59,9 @@ Backend::Backend(const Store &store, const ToolPaths &tools, QObject *parent)
     if (!m_config.openaiModel.trimmed().isEmpty() && !m_openaiModels.contains(m_config.openaiModel.trimmed()))
         m_openaiModels.prepend(m_config.openaiModel.trimmed());
 
-    m_geminiModels = {QStringLiteral("gemini-2.5-flash"), QStringLiteral("gemini-2.5-flash-lite"),
-                      QStringLiteral("gemini-2.5-pro")};
+    m_geminiModels = {QStringLiteral("gemini-3.5-transcribe"), QStringLiteral("gemini-3.5-flash-lite"),
+                      QStringLiteral("gemini-3.8-flash"), QStringLiteral("gemini-2.5-flash"),
+                      QStringLiteral("gemini-4-hydrogen")};
     if (!m_config.geminiModel.trimmed().isEmpty() && !m_geminiModels.contains(m_config.geminiModel.trimmed()))
         m_geminiModels.prepend(m_config.geminiModel.trimmed());
 
@@ -363,6 +365,22 @@ qint64 Backend::totalRequests() const {
     for (const ModelUsageStats &s : m_usage)
         total += s.requests;
     return total;
+}
+
+QString Backend::openaiModelPriceHint() const {
+    const QString base = m_config.openaiBaseUrl.trimmed();
+    if (!base.isEmpty()) {
+        const QUrl url = base.contains(QLatin1String("://")) ? QUrl(base) : QUrl::fromUserInput(base);
+        const QString host = url.host().toLower();
+        if (host != QLatin1String("api.openai.com") && !host.endsWith(QLatin1String(".openai.com")))
+            return {};
+    }
+    return Pipeline::modelPriceHint(QStringLiteral("openai"), m_config.openaiModel);
+}
+
+QString Backend::geminiModelPriceHint() const {
+    const bool usesAudio = (m_config.transcriptionBackend == QLatin1String("gemini"));
+    return Pipeline::modelPriceHint(QStringLiteral("gemini"), m_config.geminiModel, usesAudio);
 }
 
 QVariantList Backend::replacements() const {

@@ -49,6 +49,7 @@
   "Enter an OpenAI API key first.": "Enter an OpenAI API key first.",
   "Enter sample speech text in English or Swedish": "Enter sample speech text in English or Swedish",
   "Error": "Error",
+  "Est. rate: %1": "Est. rate: %1",
   "Fade-out duration": "Fade-out duration",
   "Found %1 Gemini model(s)": "Found %1 Gemini model(s)",
   "Found %1 voice model(s)": "Found %1 voice model(s)",
