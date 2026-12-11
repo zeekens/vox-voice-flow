@@ -91,6 +91,11 @@ endif()
 
 add_test(NAME vox_tests COMMAND vox_tests)
 set_tests_properties(vox_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+if(WIN32)
+  add_test(NAME windows_lightning COMMAND vox_tests glowOverlayLoadsCleanly)
+  set_tests_properties(windows_lightning PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=windows;QSG_RHI_BACKEND=d3d11;QSG_RHI_PREFER_SOFTWARE_RENDERER=1")
+endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

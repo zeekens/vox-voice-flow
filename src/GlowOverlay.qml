@@ -5,6 +5,7 @@ Item {
     width: 1280
     height: 720
 
+    readonly property bool windows: Qt.platform.os === "windows"
     property string displayedPhase: "listening"
     readonly property bool isTranscribing: displayedPhase === "transcribing"
     readonly property bool isDone: displayedPhase === "done"
@@ -65,7 +66,7 @@ Item {
 
     FrameAnimation {
         id: frameAnim
-        running: overlayLayer.opacity > 0.001 || !root.isHidden
+        running: !root.windows && (overlayLayer.opacity > 0.001 || !root.isHidden)
         onTriggered: {
             const dt = Math.min(frameAnim.frameTime, 0.05)
             const noiseRate = root.isError ? 0.35 : ((root.isTranscribing || root.isDone) ? 0.32 : 0.85)
@@ -115,33 +116,20 @@ Item {
             objectName: "stormHost"
             anchors.fill: parent
 
-            ShaderEffect {
-                id: winStormShader
+            Loader {
                 anchors.fill: parent
-                visible: Qt.platform.os === "windows" && overlayLayer.opacity > 0.001
-                fragmentShader: Qt.platform.os === "windows" ? "qrc:/shaders/storm.frag.qsb" : ""
-
-                property vector2d u_resolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
-                property real u_dpr: 1.0
-                property real u_time: storm.elapsedTime
-                property real u_phase: storm.phaseMix
-                property real u_intensity: 1.0
-                property real u_lightningStrength: storm.lightningStrength
-                property real u_cloudExpand: storm.cloudExpand
-                property real u_borderEnergy: storm.borderEnergy
-                property real u_errorMix: storm.errorMix
-                property real u_previewBackdrop: storm.previewBackdrop ? 1.0 : 0.0
-                property real u_inset: storm.inset
-                property real u_cornerRadius: storm.cornerRadius
-                property real u_borderScale: storm.borderScale
-                property real u_orbitAngle: storm.orbitAngle
-                property real u_connectMix: storm.connectMix
+                active: root.windows
+                sourceComponent: WindowsStorm {
+                    phase: root.displayedPhase
+                    animating: overlayLayer.opacity > 0.001 || !root.isHidden
+                }
             }
         }
 
         // Center the status on the screen beneath the camera notch and top bar.
         Item {
             id: cloudHud
+            visible: !root.windows
             anchors.top: parent.top
             anchors.topMargin: 48
             width: parent.width

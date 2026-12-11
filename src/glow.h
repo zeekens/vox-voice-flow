@@ -1,10 +1,12 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 
 class GlowController : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY phaseChanged)
     Q_PROPERTY(QString phase READ phase WRITE setPhase NOTIFY phaseChanged)
     Q_PROPERTY(QString modeName READ modeName WRITE setModeName NOTIFY modeNameChanged)
     Q_PROPERTY(QString message READ message WRITE setMessage NOTIFY messageChanged)
@@ -29,6 +31,11 @@ public:
 
     QString phase() const { return m_phase; }
     void setPhase(const QString &phase);
+
+    bool reducedMotion() const;
+    void setPreview(bool preview);
+    void setVoiceLevel(double level);
+    Q_INVOKABLE double voiceLevel(double age) const;
 
     QString modeName() const { return m_modeName; }
     void setModeName(const QString &modeName);
@@ -69,6 +76,9 @@ signals:
     void fadeOutFinished();
 
 private:
+    QElapsedTimer m_lastLevel;
+    double m_voiceLevel = 0.0;
+    bool m_preview = false;
     QString m_phase;
     QString m_modeName;
     QString m_message;

@@ -421,7 +421,7 @@ void Backend::toggleRecording() {
     } else {
         m_glowListeningSent = false;
     }
-    m_pipeline.startRecording(m_activeWavPath);
+    m_pipeline.startRecording(m_activeWavPath, m_glowListeningSent ? m_store.glowSocketPath() : QString());
     if (m_pipeline.tools().agy == QLatin1String("agy") && !m_pipeline.tools().workerSocketPath.isEmpty())
         Pipeline::ensureWarmWorker(m_store, m_config, QCoreApplication::applicationFilePath());
 }
