@@ -374,7 +374,10 @@ int runCli(int argc, char *argv[]) {
             exitCode = 1;
             app.quit();
         });
-        QTimer::singleShot(0, &app, [&recPipeline, wavPath]() { recPipeline.startRecording(wavPath); });
+        QTimer::singleShot(0, &app, [&recPipeline, wavPath]() {
+            const Store store;
+            recPipeline.startRecording(wavPath, store.loadConfig().borderGlow ? store.glowSocketPath() : QString());
+        });
         QTimer::singleShot(180000, &app, [&recPipeline]() { recPipeline.stopRecording(); });
         app.exec();
         return exitCode;

@@ -17,6 +17,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QVector4D>
 #include <QtEndian>
 #include <QtTest>
 #include <cmath>
@@ -24,6 +25,7 @@
 #include "agyworker.h"
 #include "backend.h"
 #include "glow.h"
+#include "glowmeter.h"
 #include "pipeline.h"
 #include "store.h"
 #include "stormitem.h"
@@ -1088,6 +1090,75 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void glowMeterSendsOnlyWindowedLevels() {
+        QTemporaryDir dir;
+        const Store store(dir.path(), dir.path(), dir.path());
+        QLocalServer server;
+        QVERIFY(server.listen(store.glowSocketPath()));
+        GlowMeter meter(store.glowSocketPath());
+        QTRY_VERIFY(server.hasPendingConnections());
+        QLocalSocket *stream = server.nextPendingConnection();
+        QVERIFY(stream);
+
+        QByteArray pcm(1120 * 2, '\0');
+        meter.feed(QByteArrayView(pcm).first(111));
+        QVERIFY(!stream->canReadLine());
+        meter.feed(QByteArrayView(pcm).sliced(111));
+        QTRY_VERIFY(stream->canReadLine());
+        QCOMPARE(stream->readLine(), QByteArray("{\"level\":0.000}\n"));
+
+        // Alternating signs at -30 dBFS should give a level of 0.5 even
+        // when an input buffer ends in the middle of a 16-bit sample.
+        for (int i = 0; i < 1120; ++i)
+            qToLittleEndian<qint16>(i % 2 ? -1036 : 1036, pcm.data() + 2 * i);
+        meter.feed(QByteArrayView(pcm).first(113));
+        meter.feed(QByteArrayView(pcm).sliced(113));
+        QTRY_VERIFY(stream->canReadLine());
+        QCOMPARE(stream->readLine(), QByteArray("{\"level\":0.500}\n"));
+        for (int i = 0; i < 1120; ++i)
+            qToLittleEndian<qint16>(-32768, pcm.data() + 2 * i);
+        meter.feed(pcm);
+        QTRY_VERIFY(stream->canReadLine());
+        QCOMPARE(stream->readLine(), QByteArray("{\"level\":1.000}\n"));
+    }
+
+    void glowMeterReconnectsAfterColdStart() {
+        QTemporaryDir dir;
+        const Store store(dir.path(), dir.path(), dir.path());
+        GlowMeter meter(store.glowSocketPath());
+        QLocalServer server;
+        QVERIFY(server.listen(store.glowSocketPath()));
+        const QByteArray silence(1120 * 2, '\0');
+        QTRY_VERIFY_WITH_TIMEOUT((meter.feed(silence), server.hasPendingConnections()), 2000);
+        QLocalSocket *stream = server.nextPendingConnection();
+        QVERIFY(stream);
+        meter.feed(silence);
+        QTRY_VERIFY(stream->canReadLine());
+        QCOMPARE(stream->readLine(), QByteArray("{\"level\":0.000}\n"));
+    }
+
+    void glowVoiceFollowsListeningOnly() {
+        GlowController controller(QStringLiteral("hidden"));
+        controller.setVoiceLevel(1.0);
+        controller.setPhase(QStringLiteral("listening"));
+        QCOMPARE(controller.voiceLevel(0), 0.0);
+        controller.setVoiceLevel(0.7);
+        QCOMPARE(controller.voiceLevel(0), 0.7);
+        controller.setPreview(true);
+        controller.setVoiceLevel(1.0);
+        QCOMPARE(controller.voiceLevel(0), 0.45);
+        controller.setPreview(false);
+        QCOMPARE(controller.voiceLevel(0), 0.0);
+        controller.setVoiceLevel(1.2);
+        QCOMPARE(controller.voiceLevel(0), 1.0);
+        controller.setPhase(QStringLiteral("transcribing"));
+        QCOMPARE(controller.voiceLevel(0), 0.0);
+        controller.setPhase(QStringLiteral("listening"));
+        QCOMPARE(controller.voiceLevel(0), 0.0);
+        controller.setVoiceLevel(0.9);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.voiceLevel(0), 0.0, 1000);
+    }
+
     void glowOverlayLoadsCleanly() {
         QTemporaryDir dir;
         Translator translator(dir.path());
@@ -1096,6 +1167,8 @@ private slots:
         auto *storm = new StormItem();
 
         QQuickView view;
+        view.setResizeMode(QQuickView::SizeRootObjectToView);
+        view.setColor(Qt::transparent);
         QStringList warnings;
         connect(view.engine(), &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -1110,6 +1183,44 @@ private slots:
         view.resize(640, 360);
         view.show();
         QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+#ifdef Q_OS_WIN
+        QVERIFY(QFile::exists(QStringLiteral(":/shaders/storm.frag.qsb")));
+        auto *shader = view.rootObject()->findChild<QQuickItem *>(QStringLiteral("windowsLightning"));
+        auto *badge = view.rootObject()->findChild<QQuickItem *>(QStringLiteral("windowsBadge"));
+        QVERIFY(shader && badge);
+        controller.setGlowInset(9);
+        controller.setGlowIntensity(0.76);
+        QTRY_COMPARE(shader->property("u_border").value<QVector4D>(), QVector4D(9, 42, 1, 0.76f));
+        QTRY_COMPARE(shader->property("u_badge").value<QVector4D>().x(), float(badge->width() / 2));
+        if (QGuiApplication::platformName() == QLatin1String("windows")) {
+            // The offscreen plugin cannot validate HLSL. CTest runs this again
+            // with D3D11 WARP so a missing or broken shader fails on CI.
+            QCOMPARE(view.rendererInterface()->graphicsApi(), QSGRendererInterface::Direct3D11);
+            controller.setPreview(true);
+            if (!controller.reducedMotion())
+                QTRY_VERIFY(shader->property("u_screen").value<QVector4D>().w() > 0);
+            QTRY_COMPARE(shader->property("u_state").value<QVector4D>().w(), 1.0f);
+            const QImage frame = view.grabWindow();
+            QVERIFY(!frame.isNull());
+            int lit = 0;
+            for (int y = frame.height() / 4; y < 3 * frame.height() / 4; ++y) {
+                for (int x = 0; x < frame.width() / 8; ++x)
+                    if (frame.pixelColor(x, y).value() > 160 && frame.pixelColor(x, y).alpha() > 100)
+                        ++lit;
+            }
+            QVERIFY2(lit > 30, "No lightning rendered on the left border");
+            QVERIFY(frame.pixelColor(frame.width() / 2, frame.height() / 2).value() < 30);
+        }
+        controller.setPhase(QStringLiteral("transcribing"));
+        QTRY_COMPARE(shader->property("u_state").value<QVector4D>().x(), 1.0f);
+        controller.setPhase(QStringLiteral("done"));
+        QTRY_COMPARE(shader->property("u_state").value<QVector4D>().y(), 1.0f);
+        controller.setMessage(QString(300, QLatin1Char('x')));
+        controller.setPhase(QStringLiteral("error"));
+        QTRY_COMPARE(shader->property("u_state").value<QVector4D>().z(), 1.0f);
+        QTRY_VERIFY(badge->height() > 41 && badge->width() <= view.width());
+#endif
 
         QSignalSpy fadeSpy(&controller, &GlowController::fadeOutFinished);
         controller.setPhase(QStringLiteral("hidden"));

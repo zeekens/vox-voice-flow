@@ -26,6 +26,7 @@
 #include <cstring>
 
 #ifdef Q_OS_WIN
+#include "glowmeter.h"
 #include <QAudioDevice>
 #include <QAudioFormat>
 #include <QMediaDevices>
@@ -276,7 +277,7 @@ bool Pipeline::isBusy() const {
     return static_cast<bool>(m_job);
 }
 
-void Pipeline::startRecording(const QString &wavPath) {
+void Pipeline::startRecording(const QString &wavPath, const QString &glowSocket) {
     if (isRecording() || isBusy()) {
         emit recordingFailed(QStringLiteral("Another dictation operation is already active."));
         return;
@@ -357,12 +358,15 @@ void Pipeline::startRecording(const QString &wavPath) {
     }
 
     auto pendingFlush = std::make_shared<qint64>(0);
-    connect(m_audioIo, &QIODevice::readyRead, this, [this, pendingFlush]() {
+    auto meter = glowSocket.isEmpty() ? nullptr : std::make_shared<GlowMeter>(glowSocket);
+    connect(m_audioIo, &QIODevice::readyRead, this, [this, pendingFlush, meter]() {
         if (!m_audioIo || !m_wavFile)
             return;
         const QByteArray chunk = m_audioIo->readAll();
         if (chunk.isEmpty())
             return;
+        if (meter)
+            meter->feed(chunk);
         const qint64 written = m_wavFile->write(chunk);
         if (written > 0) {
             m_wavDataBytes += written;
@@ -380,6 +384,7 @@ void Pipeline::startRecording(const QString &wavPath) {
     emit recordingStarted();
     return;
 #else
+    Q_UNUSED(glowSocket)
     auto *proc = new QProcess(this);
     m_recordProcess = proc;
     proc->setProcessChannelMode(QProcess::MergedChannels);

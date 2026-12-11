@@ -74,7 +74,7 @@ public:
     bool isRecording() const;
     bool isBusy() const;
 
-    void startRecording(const QString &wavPath);
+    void startRecording(const QString &wavPath, const QString &glowSocket = {});
     void stopRecording();
     void cancel();
 

@@ -26,6 +26,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cmath>
 #include <memory>
 
 #ifdef Q_OS_WIN
@@ -54,8 +55,39 @@ GlowController::GlowController(const QString &initialPhase, const QString &modeN
 void GlowController::setPhase(const QString &phase) {
     if (m_phase == phase)
         return;
+    m_lastLevel.invalidate();
     m_phase = phase;
     emit phaseChanged();
+}
+
+bool GlowController::reducedMotion() const {
+#ifdef Q_OS_WIN
+    BOOL enabled = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
+#else
+    return false;
+#endif
+}
+
+void GlowController::setPreview(bool preview) {
+    if (m_preview != preview)
+        m_lastLevel.invalidate();
+    m_preview = preview;
+}
+
+void GlowController::setVoiceLevel(double level) {
+    if (m_preview || m_phase != QLatin1String("listening"))
+        return;
+    m_voiceLevel = qBound(0.0, level, 1.0);
+    m_lastLevel.start();
+}
+
+double GlowController::voiceLevel(double age) const {
+    if (m_phase != QLatin1String("listening"))
+        return 0.0;
+    if (m_preview)
+        return qBound(0.0, 0.45 + 0.33 * std::sin(age * 4.6) + 0.18 * std::sin(age * 8.1), 1.0);
+    return m_lastLevel.isValid() && m_lastLevel.elapsed() < 250 ? m_voiceLevel : 0.0;
 }
 
 void GlowController::setModeName(const QString &modeName) {
@@ -253,6 +285,7 @@ int runGlowOverlay(int argc, char *argv[]) {
 
     GlowController controller(initialPhase, modeName, message, glowIntensity, glowInset, glowCornerRadius,
                               glowBorderScale, glowOrbitSpeed, glowFadeMs);
+    controller.setPreview(previewMode || screenshotMode);
 
 #ifndef Q_OS_WIN
     QSurfaceFormat fmt;
@@ -475,6 +508,7 @@ int runGlowOverlay(int argc, char *argv[]) {
             return;
         }
 
+        controller.setPreview(preview);
         if (cmd == QLatin1String("done") || cmd == QLatin1String("error")) {
             idleExitTimer.stop();
             hideFallbackTimer.stop();
@@ -526,49 +560,48 @@ int runGlowOverlay(int argc, char *argv[]) {
     });
 
     if (!screenshotMode && server.isListening()) {
-        struct GlowClientState {
-            QByteArray buf;
-            bool handled = false;
-        };
         QObject::connect(&server, &QLocalServer::newConnection, &app, [&]() {
             while (QLocalSocket *client = server.nextPendingConnection()) {
-                auto state = std::make_shared<GlowClientState>();
-                QObject::connect(client, &QLocalSocket::readyRead, client, [&, client, state]() {
-                    if (state->handled)
-                        return;
-                    state->buf.append(client->readAll());
-                    const qsizetype nl = state->buf.indexOf('\n');
-                    if (nl < 0)
-                        return;
-                    state->handled = true;
-                    const QByteArray raw = state->buf.left(nl).trimmed();
-                    if (raw.startsWith('{')) {
-                        const QJsonDocument doc = QJsonDocument::fromJson(raw);
-                        if (doc.isObject()) {
-                            const QJsonObject obj = doc.object();
-                            applyStateUpdate(
-                                obj.value(QStringLiteral("phase")).toString().trimmed(),
-                                obj.value(QStringLiteral("mode")).toString().trimmed(),
-                                obj.value(QStringLiteral("message")).toString().trimmed(),
-                                obj.value(QStringLiteral("intensity")).toDouble(-1.0),
-                                obj.value(QStringLiteral("inset")).toDouble(-1.0),
-                                obj.value(QStringLiteral("cornerRadius")).toDouble(-1.0),
-                                obj.value(QStringLiteral("borderScale")).toDouble(-1.0),
-                                obj.value(QStringLiteral("orbitSpeed")).toDouble(-1.0),
-                                obj.value(QStringLiteral("fadeMs")).toInt(-1),
-                                obj.value(QStringLiteral("preview")).toBool(false),
-                                obj.value(QStringLiteral("timeoutMs")).toInt(0));
+                auto readCommands = [&, client]() {
+                    while (client->canReadLine()) {
+                        const QByteArray raw = client->readLine().trimmed();
+                        if (raw.startsWith('{')) {
+                            const QJsonDocument doc = QJsonDocument::fromJson(raw);
+                            if (doc.isObject()) {
+                                const QJsonObject obj = doc.object();
+                                // Only the meter keeps its connection open. These updates
+                                // must never show the overlay or restart a hide timeout.
+                                if (obj.value(QStringLiteral("level")).isDouble()) {
+                                    controller.setVoiceLevel(obj.value(QStringLiteral("level")).toDouble());
+                                    continue;
+                                }
+                                applyStateUpdate(
+                                    obj.value(QStringLiteral("phase")).toString().trimmed(),
+                                    obj.value(QStringLiteral("mode")).toString().trimmed(),
+                                    obj.value(QStringLiteral("message")).toString().trimmed(),
+                                    obj.value(QStringLiteral("intensity")).toDouble(-1.0),
+                                    obj.value(QStringLiteral("inset")).toDouble(-1.0),
+                                    obj.value(QStringLiteral("cornerRadius")).toDouble(-1.0),
+                                    obj.value(QStringLiteral("borderScale")).toDouble(-1.0),
+                                    obj.value(QStringLiteral("orbitSpeed")).toDouble(-1.0),
+                                    obj.value(QStringLiteral("fadeMs")).toInt(-1),
+                                    obj.value(QStringLiteral("preview")).toBool(false),
+                                    obj.value(QStringLiteral("timeoutMs")).toInt(0));
+                            }
+                        } else {
+                            const QString line = QString::fromUtf8(raw);
+                            const qsizetype sep = line.indexOf(QLatin1Char('\t'));
+                            const QString cmd = sep >= 0 ? line.left(sep).trimmed() : line;
+                            const QString mode = sep >= 0 ? line.mid(sep + 1).trimmed() : QString();
+                            applyStateUpdate(cmd, mode, {}, -1.0, -1.0, -1.0, -1.0, -1.0, -1, false, 0);
                         }
-                    } else {
-                        const QString line = QString::fromUtf8(raw);
-                        const qsizetype sep = line.indexOf(QLatin1Char('\t'));
-                        const QString cmd = sep >= 0 ? line.left(sep).trimmed() : line;
-                        const QString mode = sep >= 0 ? line.mid(sep + 1).trimmed() : QString();
-                        applyStateUpdate(cmd, mode, {}, -1.0, -1.0, -1.0, -1.0, -1.0, -1, false, 0);
+                        client->disconnectFromServer();
+                        return;
                     }
-                    client->disconnectFromServer();
-                });
+                };
+                QObject::connect(client, &QLocalSocket::readyRead, client, readCommands);
                 QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+                readCommands();
             }
         });
     }
