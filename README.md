@@ -1,26 +1,26 @@
 # ![Vox](docs/images/vox.png)
 
-**Dictate in English or Swedish, right where you type.** Focus a text field, press your shortcut and speak. Press it again to finish. Vox can paste the result into the active app.
+**Dictate in English or Swedish, right where you type.** Press your shortcut to start and again to finish. Vox copies the result and can paste it into the active app.
 
-| Platform | Get Vox | Toggle dictation |
+| Platform | Get Vox | Toggle |
 | --- | --- | --- |
-| **macOS 26+** · Apple silicon | [Mac release](https://github.com/zeekens/vox-voice-clean/releases/tag/mac-v1.1.1) · [Mac guide](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md) | `Control+Option+Space` |
-| **Windows 10/11** · x64 | [Portable ZIP via Actions](https://github.com/zeekens/vox-voice-clean/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush+is%3Asuccess) · [Setup](docs/desktop.md#windows) | `Ctrl+Alt+Space` |
+| **macOS 26+** · Apple silicon | [Mac ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/mac-v1.1.1/Vox-arm64.zip) · [Mac guide](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md) | <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Space</kbd> |
+| **Windows 10/11** · x64 | [ZIP via Actions](https://github.com/zeekens/vox-voice-clean/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush+is%3Asuccess) · [Setup](docs/desktop.md#windows) | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> |
 | **Linux** · Wayland / Omarchy | [Build from source](docs/desktop.md#linux) | Bind `vox toggle` |
 
-| macOS · On-device dictation | Windows & Linux · Transcript history |
-| :---: | :---: |
-| [![Vox on Mac, ready to dictate with Apple speech and automatic English or Swedish detection](docs/images/mac-dictation.png)](docs/images/mac-dictation.png) | [![Vox showing a sample ferry trip message with options to copy it, view the raw text or run it again](docs/images/desktop-history.png)](docs/images/desktop-history.png) |
+For push-to-talk, hold **Right Command** on Mac or **Right Win** on Windows while you speak.
 
-<sub>Previews use sample data. Select an image to enlarge it.</sub>
+| macOS · Dictation | Windows & Linux · History |
+| :---: | :---: |
+| [<img src="docs/images/mac-dictation.png" width="540" alt="Mac dictation with on-device speech and automatic language detection">](docs/images/mac-dictation.png) | [<img src="docs/images/desktop-history.png" width="540" alt="History with a sample ferry trip message and controls to copy it or run it again">](docs/images/desktop-history.png) |
+
+<sub>Sample data only. Click either screenshot to enlarge it.</sub>
 
 ## Get started
 
-- **Mac** uses Apple’s on-device speech by default. Extract `Vox-arm64.zip`, move Vox to Applications and allow microphone access and [auto-paste](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md#auto-paste-and-macos-permissions).
-- **Windows and Linux** use Antigravity CLI by default. Install and sign in to `agy`, or choose [another speech provider](docs/desktop.md#speech-and-formatting) in Settings. Online providers receive the audio or text they process.
+- **Mac** uses on-device speech by default. Unzip the download, move `Vox.app` to Applications and allow microphone access and [auto-paste](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md#auto-paste-and-macos-permissions).
+- **Windows and Linux** use Antigravity CLI by default. Install and sign in to `agy` or choose [another provider](docs/desktop.md#speech-and-formatting) in Settings. Cloud providers receive the audio or text they process.
 
-Prefer push-to-talk? Hold **Right Command** on Mac or **Right Win** on Windows and release when you’re done.
-
-Keep the original wording with **Raw Verbatim**, or use a formatting provider to turn a voice note into an email, code prompt or translation. Save names in **Vocabulary** and revisit transcripts in **History**.
+Keep your wording with **Raw Verbatim**, or use a formatter to turn a voice note into an email, a code prompt or a translation. Add names in **Vocabulary** and find past transcripts in **History**.
 
 [Shortcuts](docs/desktop.md#shortcuts) · [Command line](docs/desktop.md#command-line) · [Mac source](https://github.com/zeekens/vox-voice-clean/tree/macos) · [MIT license](LICENSE)
