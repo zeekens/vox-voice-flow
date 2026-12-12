@@ -52,7 +52,7 @@ Write-Output "=== Smoke Check: modes ==="
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Zip) {
-    $zipPath = Join-Path (Split-Path -Parent $OutDir) "vox-0.1.0-windows-x64.zip"
+    $zipPath = Join-Path (Split-Path -Parent $OutDir) "vox-0.2.0-windows-x64.zip"
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $zipPath -Force
     Write-Output "Created portable archive: $zipPath"

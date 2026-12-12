@@ -42,6 +42,12 @@ cmake --install build --prefix "$HOME/.local"
 
 After [choosing a provider](#speech-and-formatting), bind `vox toggle` in your desktop’s shortcut settings. For push-to-talk, bind `vox start` to key down and `vox stop` to release. These commands also work without the window open. Check existing Omarchy bindings before assigning new ones.
 
+## Lightning position
+
+In Vox 0.2.0 and later, open **Settings → Customize glow** and switch on **Preview glow**. Increase **Bottom margin** to leave the taskbar clear. If the taskbar or desktop panel sits at the top, increase **Top margin** instead. The lightning and status badge stay inside the remaining area.
+
+Both margins default to zero and accept 0–240 logical pixels. **Edge inset** adjusts the border within that area. The CLI equivalents are `vox set glow-top-margin 32` and `vox set glow-bottom-margin 48`.
+
 ## Speech and formatting
 
 In **Settings → Backends & Language**, select **Auto (English / Swedish)**, **English** or **Swedish**. Choose a provider under **Transcription (Stage 1)**.

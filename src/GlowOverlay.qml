@@ -94,6 +94,11 @@ Item {
     Item {
         id: overlayLayer
         anchors.fill: parent
+        // Reserve whole strips, including the halo and badge. Keep enough height on small screens.
+        readonly property int marginLimit: Math.max(0, Math.floor((root.height - 200) / 2))
+        anchors.topMargin: Math.min(glow.glowTopMargin, marginLimit)
+        anchors.bottomMargin: Math.min(glow.glowBottomMargin, marginLimit)
+        clip: anchors.topMargin > 0 || anchors.bottomMargin > 0
         opacity: root.isHidden ? 0.0 : 1.0
 
         Behavior on opacity {

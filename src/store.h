@@ -74,6 +74,9 @@ struct AppConfig {
     bool borderGlow = true;
     double glowIntensity = 0.75;
     double glowInset = 12.0;
+    static constexpr int maxGlowMargin = 240;
+    int glowTopMargin = 0;
+    int glowBottomMargin = 0;
     double glowCornerRadius = 42.0;
     double glowBorderScale = 0.60;
     double glowOrbitSpeed = 0.30;

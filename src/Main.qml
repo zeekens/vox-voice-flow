@@ -96,10 +96,58 @@ ApplicationWindow {
         }
     }
 
+    component GlowPositionControl: RowLayout {
+        id: row
+        property alias label: caption.text
+        property alias sliderName: slider.objectName
+        property alias value: slider.value
+        property alias maximum: slider.to
+        signal preview()
+        signal commit()
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        spacing: 14
+
+        Label {
+            id: caption
+            Layout.preferredWidth: 148
+            Layout.minimumWidth: 100
+            wrapMode: Text.Wrap
+        }
+        Slider {
+            id: slider
+            Layout.fillWidth: true
+            Layout.minimumWidth: 80
+            Accessible.name: caption.text
+            from: 0
+            stepSize: 1
+            snapMode: Slider.SnapAlways
+            onMoved: {
+                row.preview()
+                if (!pressed) row.commit()
+            }
+            onPressedChanged: if (!pressed) row.commit()
+        }
+        Label {
+            Layout.preferredWidth: 56
+            Layout.minimumWidth: 44
+            horizontalAlignment: Text.AlignRight
+            text: Math.round(slider.value) + " px"
+            font.bold: true
+            color: "#00E5FF"
+        }
+    }
+
+    function commitMargins() {
+        backend.setGlowMargins(topMarginControl.value, bottomMarginControl.value)
+    }
+
     function pushLiveGlow() {
         backend.pushGlowPreviewLive(
             glowIntensitySlider.value,
-            glowInsetSlider.value,
+            glowInsetControl.value,
+            topMarginControl.value,
+            bottomMarginControl.value,
             glowCornerSlider.value,
             glowThicknessSlider.value,
             glowOrbitSlider.value,
@@ -2314,42 +2362,42 @@ ApplicationWindow {
                                         visible: win.showGlowCustom && backend.borderGlow
                                         spacing: 8
 
-                                        RowLayout {
+                                        GlowPositionControl {
+                                            id: topMarginControl
+                                            label: qsTr("Top margin")
+                                            sliderName: "glowTopMarginSlider"
+                                            maximum: backend.maxGlowMargin
+                                            value: backend.glowTopMargin
+                                            onPreview: win.pushLiveGlow()
+                                            onCommit: win.commitMargins()
+                                        }
+
+                                        GlowPositionControl {
+                                            id: bottomMarginControl
+                                            label: qsTr("Bottom margin")
+                                            sliderName: "glowBottomMarginSlider"
+                                            maximum: backend.maxGlowMargin
+                                            value: backend.glowBottomMargin
+                                            onPreview: win.pushLiveGlow()
+                                            onCommit: win.commitMargins()
+                                        }
+
+                                        GlowPositionControl {
+                                            id: glowInsetControl
+                                            label: qsTr("Edge inset")
+                                            sliderName: "glowInsetSlider"
+                                            maximum: 40
+                                            value: backend.glowInset
+                                            onPreview: win.pushLiveGlow()
+                                            onCommit: backend.setGlowInset(value)
+                                        }
+
+                                        Label {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
-                                            spacing: 14
-
-                                            Label {
-                                                Layout.preferredWidth: 148
-                                                Layout.minimumWidth: 100
-                                                text: qsTr("Edge inset")
-                                                wrapMode: Text.Wrap
-                                            }
-
-                                            Slider {
-                                                id: glowInsetSlider
-                                                objectName: "glowInsetSlider"
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 80
-                                                from: 0
-                                                to: 40
-                                                stepSize: 1
-                                                value: backend.glowInset
-                                                onMoved: {
-                                                    win.pushLiveGlow()
-                                                    if (!pressed) backend.setGlowInset(value)
-                                                }
-                                                onPressedChanged: if (!pressed) backend.setGlowInset(value)
-                                            }
-
-                                            Label {
-                                                Layout.preferredWidth: 56
-                                                Layout.minimumWidth: 44
-                                                horizontalAlignment: Text.AlignRight
-                                                text: Math.round(glowInsetSlider.value) + " px"
-                                                font.bold: true
-                                                color: win.cyberCyan
-                                            }
+                                            wrapMode: Text.Wrap
+                                            text: qsTr("Leave space for the taskbar or desktop panels. Edge inset applies inside these margins.")
+                                            color: theme.colors.muted || theme.foreground
                                         }
 
                                         RowLayout {

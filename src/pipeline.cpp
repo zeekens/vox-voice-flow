@@ -1860,6 +1860,8 @@ QStringList buildGlowArgs(const AppConfig &config, const QString &state, const Q
                      QStringLiteral("--phase"), state,
                      QStringLiteral("--intensity"), QString::number(qBound(0.10, config.glowIntensity, 1.00), 'f', 2),
                      QStringLiteral("--inset"), QString::number(qBound(0.0, config.glowInset, 40.0), 'f', 1),
+                     QStringLiteral("--top-margin"), QString::number(config.glowTopMargin),
+                     QStringLiteral("--bottom-margin"), QString::number(config.glowBottomMargin),
                      QStringLiteral("--corner"), QString::number(qBound(0.0, config.glowCornerRadius, 120.0), 'f', 1),
                      QStringLiteral("--border-scale"), QString::number(qBound(0.30, config.glowBorderScale, 1.30), 'f', 2),
                      QStringLiteral("--orbit-speed"), QString::number(qBound(0.05, config.glowOrbitSpeed, 1.50), 'f', 2),
@@ -1928,6 +1930,8 @@ void Pipeline::setGlowState(const Store &store, const AppConfig &config, const Q
         req.insert(QStringLiteral("message"), message);
     req.insert(QStringLiteral("intensity"), qBound(0.10, config.glowIntensity, 1.00));
     req.insert(QStringLiteral("inset"), qBound(0.0, config.glowInset, 40.0));
+    req.insert(QStringLiteral("topMargin"), config.glowTopMargin);
+    req.insert(QStringLiteral("bottomMargin"), config.glowBottomMargin);
     req.insert(QStringLiteral("cornerRadius"), qBound(0.0, config.glowCornerRadius, 120.0));
     req.insert(QStringLiteral("borderScale"), qBound(0.30, config.glowBorderScale, 1.30));
     req.insert(QStringLiteral("orbitSpeed"), qBound(0.05, config.glowOrbitSpeed, 1.50));

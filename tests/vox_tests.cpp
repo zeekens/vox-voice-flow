@@ -1184,6 +1184,20 @@ private slots:
         view.show();
         QVERIFY(QTest::qWaitForWindowExposed(&view));
 
+        auto *host = view.rootObject()->findChild<QQuickItem *>(QStringLiteral("stormHost"));
+        QVERIFY(host);
+        QTRY_COMPARE(host->size(), QSizeF(640, 360));
+        controller.setGlowMargins(32, 0);
+        QTRY_COMPARE(host->mapToScene(QPointF()), QPointF(0, 32));
+        QTRY_COMPARE(host->size(), QSizeF(640, 328));
+        controller.setGlowMargins(32, 56);
+        QTRY_COMPARE(host->size(), QSizeF(640, 272));
+        QTRY_COMPARE(host->mapToScene(QPointF()), QPointF(0, 32));
+        controller.setGlowMargins(240, 240);
+        QTRY_COMPARE(host->height(), 200.0);
+        controller.setGlowMargins(0, 0);
+        QTRY_COMPARE(host->size(), QSizeF(640, 360));
+
 #ifdef Q_OS_WIN
         QVERIFY(QFile::exists(QStringLiteral(":/shaders/storm.frag.qsb")));
         auto *shader = view.rootObject()->findChild<QQuickItem *>(QStringLiteral("windowsLightning"));
@@ -1211,6 +1225,33 @@ private slots:
             }
             QVERIFY2(lit > 30, "No lightning rendered on the left border");
             QVERIFY(frame.pixelColor(frame.width() / 2, frame.height() / 2).value() < 30);
+
+            const qreal originalBadgeY = badge->mapToScene(QPointF()).y();
+            controller.setGlowMargins(32, 56);
+            QTRY_COMPARE(shader->height(), 272.0);
+            QTRY_COMPARE(badge->mapToScene(QPointF()).y(), originalBadgeY + 32);
+            auto clearMargins = [&]() {
+                const QImage moved = view.grabWindow();
+                if (moved.isNull())
+                    return false;
+                const qreal scale = moved.height() / 360.0;
+                int visible = 0;
+                for (int y = 0; y < moved.height(); ++y) {
+                    const bool outside = y < 31 * scale || y > 305 * scale;
+                    for (int x = 0; x < moved.width(); ++x) {
+                        const QColor pixel = moved.pixelColor(x, y);
+                        if (pixel.alpha() > 0 && pixel.value() > 20) {
+                            if (outside)
+                                return false;
+                            ++visible;
+                        }
+                    }
+                }
+                return visible > 100;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(clearMargins(), 2500);
+            controller.setGlowMargins(0, 0);
+            QTRY_COMPARE(shader->height(), 360.0);
         }
         controller.setPhase(QStringLiteral("transcribing"));
         QTRY_COMPARE(shader->property("u_state").value<QVector4D>().x(), 1.0f);
@@ -1400,6 +1441,8 @@ private slots:
         cfg.geminiApiKey = QStringLiteral("AIzaSyTestKey123");
         cfg.geminiModel = QStringLiteral("gemini-2.5-pro");
         cfg.glowInset = 8.0;
+        cfg.glowTopMargin = 32;
+        cfg.glowBottomMargin = 76;
         cfg.glowCornerRadius = 30.0;
         cfg.glowBorderScale = 0.50;
         cfg.glowOrbitSpeed = 0.45;
@@ -1427,6 +1470,8 @@ private slots:
         QCOMPARE(loaded.geminiApiKey, QStringLiteral("AIzaSyTestKey123"));
         QCOMPARE(loaded.geminiModel, QStringLiteral("gemini-2.5-pro"));
         QCOMPARE(loaded.glowInset, 8.0);
+        QCOMPARE(loaded.glowTopMargin, 32);
+        QCOMPARE(loaded.glowBottomMargin, 76);
         QCOMPARE(loaded.glowCornerRadius, 30.0);
         QCOMPARE(loaded.glowBorderScale, 0.50);
         QCOMPARE(loaded.glowOrbitSpeed, 0.45);
@@ -1962,6 +2007,8 @@ private slots:
             QStringLiteral("previewTranscribingButton"),
             QStringLiteral("previewDoneButton"),
             QStringLiteral("glowInsetSlider"),
+            QStringLiteral("glowTopMarginSlider"),
+            QStringLiteral("glowBottomMarginSlider"),
             QStringLiteral("glowFadeSlider"),
             QStringLiteral("resetGlowDefaultsButton"),
         };
@@ -1978,6 +2025,26 @@ private slots:
                                     .arg(bottomRight.x())
                                     .arg(cardWidth)));
         }
+
+        auto *top = item(window->contentItem(), QStringLiteral("glowTopMarginSlider"));
+        auto *bottom = item(window->contentItem(), QStringLiteral("glowBottomMarginSlider"));
+        QCOMPARE(top->property("value").toInt(), 0);
+        QCOMPARE(bottom->property("value").toInt(), 0);
+        backend.setGlowMargins(32, 76);
+        QTRY_COMPARE(top->property("value").toInt(), 32);
+        QTRY_COMPARE(bottom->property("value").toInt(), 76);
+        top->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(store.loadConfig().glowTopMargin, 33);
+        QCOMPARE(store.loadConfig().glowBottomMargin, 76);
+        bottom->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(store.loadConfig().glowBottomMargin, 75);
+        QCOMPARE(store.loadConfig().glowTopMargin, 33);
+        QCOMPARE(backend.glowInset(), 12.0);
+        backend.resetGlowDefaults();
+        QTRY_COMPARE(top->property("value").toInt(), 0);
+        QTRY_COMPARE(bottom->property("value").toInt(), 0);
 
         // Verify real mouse clicks and Binding stay in sync across user clicks and programmatic toggles.
         auto *previewSwitch = item(window->contentItem(), QStringLiteral("glowPreviewSwitch"));

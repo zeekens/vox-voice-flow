@@ -61,7 +61,7 @@ if ($LaunchAtStartup) {
 $arpKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vox"
 New-Item -Path $arpKey -Force | Out-Null
 Set-ItemProperty -Path $arpKey -Name "DisplayName" -Value "Vox"
-Set-ItemProperty -Path $arpKey -Name "DisplayVersion" -Value "0.1.0"
+Set-ItemProperty -Path $arpKey -Name "DisplayVersion" -Value "0.2.0"
 Set-ItemProperty -Path $arpKey -Name "Publisher" -Value "Vox"
 Set-ItemProperty -Path $arpKey -Name "DisplayIcon" -Value "$installExe,0"
 Set-ItemProperty -Path $arpKey -Name "InstallLocation" -Value $InstallDir

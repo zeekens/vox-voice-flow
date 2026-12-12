@@ -343,7 +343,7 @@ bool isCliInvocation(int argc, char *argv[]) {
 int runCli(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("vox"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral("0.2.0"));
 
 #ifdef Q_OS_WIN
     if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--headless-rec")) {
@@ -390,7 +390,7 @@ int runCli(int argc, char *argv[]) {
         return 0;
     }
     if (opts.version) {
-        QTextStream(stdout) << "vox 0.1.0\n";
+        QTextStream(stdout) << "vox 0.2.0\n";
         return 0;
     }
     if (!opts.error.isEmpty()) {
@@ -438,6 +438,8 @@ int runCli(int argc, char *argv[]) {
             obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
             obj.insert(QStringLiteral("glowIntensity"), config.glowIntensity);
             obj.insert(QStringLiteral("glowInset"), config.glowInset);
+            obj.insert(QStringLiteral("glowTopMargin"), config.glowTopMargin);
+            obj.insert(QStringLiteral("glowBottomMargin"), config.glowBottomMargin);
             obj.insert(QStringLiteral("glowCornerRadius"), config.glowCornerRadius);
             obj.insert(QStringLiteral("glowBorderScale"), config.glowBorderScale);
             obj.insert(QStringLiteral("glowOrbitSpeed"), config.glowOrbitSpeed);
@@ -478,7 +480,8 @@ int runCli(int argc, char *argv[]) {
         if (rawPos.size() < 2) {
             const QString err = QStringLiteral(
                 "Usage: vox set <stt|post|language|mode|openai-key|openai-model|openai-url|gemini-key|gemini-model|"
-                "agy-model|codex-model|glow|glow-intensity|glow-inset|glow-corner|glow-thickness|glow-orbit|"
+                "agy-model|codex-model|glow|glow-intensity|glow-inset|glow-top-margin|glow-bottom-margin|"
+                "glow-corner|glow-thickness|glow-orbit|"
                 "glow-fade|auto-paste|ptt-key|ptt-key-2|toggle-hotkey|open-hotkey|launch-at-startup> <value>");
             if (opts.json)
                 printJson({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
@@ -545,6 +548,15 @@ int runCli(int argc, char *argv[]) {
                 return 1;
             }
             updated.glowInset = qBound(0.0, parsed, 40.0);
+        } else if (key == QLatin1String("glow-top-margin") || key == QLatin1String("glow-bottom-margin")) {
+            bool ok = false;
+            const int parsed = val.trimmed().toInt(&ok);
+            if (!ok) {
+                QTextStream(stderr) << "Invalid " << key << "\n";
+                return 1;
+            }
+            int &margin = key == QLatin1String("glow-top-margin") ? updated.glowTopMargin : updated.glowBottomMargin;
+            margin = qBound(0, parsed, AppConfig::maxGlowMargin);
         } else if (key == QLatin1String("glow-corner")) {
             bool ok = false;
             const double parsed = val.trimmed().toDouble(&ok);

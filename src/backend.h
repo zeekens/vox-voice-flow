@@ -41,6 +41,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool borderGlow READ borderGlow NOTIFY configChanged)
     Q_PROPERTY(double glowIntensity READ glowIntensity NOTIFY configChanged)
     Q_PROPERTY(double glowInset READ glowInset NOTIFY configChanged)
+    Q_PROPERTY(int glowTopMargin READ glowTopMargin NOTIFY configChanged)
+    Q_PROPERTY(int glowBottomMargin READ glowBottomMargin NOTIFY configChanged)
+    Q_PROPERTY(int maxGlowMargin READ maxGlowMargin CONSTANT)
     Q_PROPERTY(double glowCornerRadius READ glowCornerRadius NOTIFY configChanged)
     Q_PROPERTY(double glowBorderScale READ glowBorderScale NOTIFY configChanged)
     Q_PROPERTY(double glowOrbitSpeed READ glowOrbitSpeed NOTIFY configChanged)
@@ -116,6 +119,9 @@ public:
     bool borderGlow() const { return m_config.borderGlow; }
     double glowIntensity() const { return m_config.glowIntensity; }
     double glowInset() const { return m_config.glowInset; }
+    int glowTopMargin() const { return m_config.glowTopMargin; }
+    int glowBottomMargin() const { return m_config.glowBottomMargin; }
+    int maxGlowMargin() const { return AppConfig::maxGlowMargin; }
     double glowCornerRadius() const { return m_config.glowCornerRadius; }
     double glowBorderScale() const { return m_config.glowBorderScale; }
     double glowOrbitSpeed() const { return m_config.glowOrbitSpeed; }
@@ -195,6 +201,7 @@ public:
     Q_INVOKABLE void setBorderGlow(bool enabled);
     Q_INVOKABLE void setGlowIntensity(double intensity);
     Q_INVOKABLE void setGlowInset(double inset);
+    Q_INVOKABLE void setGlowMargins(int top, int bottom);
     Q_INVOKABLE void setGlowCornerRadius(double radius);
     Q_INVOKABLE void setGlowBorderScale(double scale);
     Q_INVOKABLE void setGlowOrbitSpeed(double speed);
@@ -202,8 +209,8 @@ public:
     Q_INVOKABLE void resetGlowDefaults();
     Q_INVOKABLE void setGlowPreviewActive(bool active);
     Q_INVOKABLE void setGlowPreviewPhase(const QString &phase);
-    Q_INVOKABLE void pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
-                                           double borderScale, double orbitSpeed, int fadeMs);
+    Q_INVOKABLE void pushGlowPreviewLive(double intensity, double inset, int topMargin, int bottomMargin,
+                                           double cornerRadius, double borderScale, double orbitSpeed, int fadeMs);
     Q_INVOKABLE void setPttKey(const QString &key);
     Q_INVOKABLE void setPttKey2(const QString &key);
     Q_INVOKABLE void setToggleHotkey(const QString &combo);
