@@ -6,7 +6,7 @@ A native Swift port of [Vox](https://github.com/zeekens/vox-voice-clean) for App
 
 1. Extract `Vox-arm64.zip` and move `Vox.app` to Applications before granting permissions. For a local build, use `dist/Vox.app`. Closing the window leaves the waveform menu bar item available. Use **Quit Vox** to stop it.
 2. Click **Dictate** and allow microphone access, or use **Import audio** to try an existing clip. In **Settings → Speech**, download a missing English or Swedish speech asset if needed.
-3. In a text editor, press **Control–Option–Space** to start and again to finish. For global hold-to-talk and automatic pasting, allow Vox under **System Settings → Privacy & Security → Accessibility**. If needed, reopen Vox after changing permissions. With no Accessibility permission, paste the result with **⌘V**.
+3. Click in a text box in another app. Press **Control–Option–Space** to start and again to finish. Keep that app focused while Vox transcribes. Use **⌘V** to paste manually if needed.
 4. To apply a prompt to local speech, select a **Post-processor** in **Settings → Speech**. With the default *None*, Apple transcribes with punctuation and Vox applies vocabulary replacements. The translation, code, email and custom instructions require a processor or a combined speech provider.
 
 ### Keyboard and menu bar
@@ -22,15 +22,25 @@ A native Swift port of [Vox](https://github.com/zeekens/vox-voice-clean) for App
 | Select and copy a transcript | ↑ / ↓ and C |
 | Shortcuts | ? or F1 |
 
-Change the two hold keys, toggle and open shortcuts in **Settings → Shortcuts & delivery**. Combination keys use physical US key positions. For example, enter `ctrl+alt+space` or `cmd+shift+d`. Enter `none` to unregister a shortcut. Hold keys can use right-side modifiers, F13–F20 or mouse buttons 3–5. The menu bar also supports recording, cancellation, choosing a mode and opening the window.
+In **Settings → Shortcuts & delivery**, choose **Hold** or **Toggle** separately for two individual keys and one key combination. Hold records until release. Toggle starts and stops on successive presses. Tap a right-side modifier by itself to toggle. Using it in a chord like ⌘V cancels the tap.
+
+Single keys can use right-side modifiers, F13–F20 or mouse buttons 3–5. Combinations use physical US key positions. Enter a combination like `ctrl+alt+space` or `cmd+shift+d`, then click **Apply shortcuts**. Enter `none` to disable a binding. Changes to **Hold** and **Toggle** take effect immediately.
+
+Use **Test shortcuts** to try each binding in another app for 20 seconds without recording. From the CLI, start the test with `vox test-shortcuts` and check the result with `vox status --json`. Use `vox set` with `ptt-key-mode`, `ptt-key-2-mode` or `toggle-hotkey-mode` and a value of `hold` or `toggle` to change the behavior.
+
+### Auto-paste and macOS permissions
+
+In **Vox → Settings → Shortcuts & delivery**, enable **Auto-paste into the active app**. Choose **Allow auto-paste** if the permission is missing. In **System Settings → Privacy & Security**, the control is called **Device Control and Data Access** on macOS 27 and **Accessibility** on macOS 26. This permission allows Vox to send ⌘V to another app. **Input Monitoring** is separate and lets Vox detect right-side modifier keys in the background.
+
+If the switch is on but Vox still reports missing permission after an update, remove only Vox from the device control list and add `/Applications/Vox.app` again. Reopen Vox if prompted. Run `vox status --json` to check `pasteAllowed` and `lastDelivery` from the running app. A result of `pasteSent` means Vox sent ⌘V. The destination app decides whether its focused control accepts Paste.
 
 ## Providers and privacy
 
 | Choice | Speech | Prompt formatting | Setup |
 | --- | --- | --- | --- |
 | Apple | On device | On device | Speech assets for recognition. Apple Intelligence must be available for formatting. |
-| OpenAI or compatible server | Yes | Separate stage | Set the key, model and transcription URL. The specified endpoint receives audio and the OpenAI key. |
-| Gemini | Yes | Combined or separate | Set the Google API key and model. |
+| OpenAI API or compatible server | Yes | Separate stage | Set the key, model and transcription URL. The specified endpoint receives audio and the OpenAI API key. |
+| Gemini API | Yes | Combined or separate | Set the Google API key and model. |
 | Antigravity | Yes | Combined or separate | Install and sign in to `agy` with permission to read the staged audio. |
 | Codex | — | Separate stage | Sign in to `codex`. Vox uses ephemeral read-only execution. |
 | Superwhisper | Yes | Separate stage | Requires a compatible `superwhisper transcribe <file>` executable. |
@@ -44,6 +54,16 @@ Change the two hold keys, toggle and open shortcuts in **Settings → Shortcuts 
 - Local settings, usage totals and the latest 500 history entries live under `~/Library/Application Support/Vox`. The app uses owner-only JSON files with locks and atomic replacement. History is plain text. Clearing history and resetting usage are independent operations. Temporary workspaces are under `Runtime`. An interrupted process can leave files there. There is no automatic import from Linux or Windows.
 - When pasting, Vox checks the foreground app and clipboard revision just before sending ⌘V. It leaves the transcript in History if automatic paste cannot proceed. Imported audio and text tests save results without changing the clipboard.
 - The UI includes English, Swedish and Danish strings. Technical errors, some system labels, CLI output and the editable default prompts may appear in English. macOS controls the light or dark appearance. The click-through Metal border responds to the existing microphone level while recording. **Settings → Border glow → Preview glow** simulates speech without using the mic. The shader draws only the edges at up to 30 fps. Reduce Motion freezes the animation and systems without Metal use a static Core Animation outline.
+
+### Checking API models
+
+In **Settings → Speech**, choose **OpenAI API** or **Gemini API**, save the key and click **Probe**. Vox reads the endpoint's catalog and excludes Pro models before counting or sending test requests. It picks up to two candidates per model family, giving preference to the current model and stable releases. It shows the maximum request count before testing.
+
+Click **Test models** to send a short synthetic sample to the configured endpoint. These requests may use paid quota. For speech recognition, Vox generates a WAV file of “Blue river seven” locally and checks that the transcript contains exactly those words. It ignores case and punctuation and accepts “7” for “seven”. For post-processing it uses a fixed text prompt. It never uses your microphone, dictation history, vocabulary or custom prompts for these checks. Tests run separately from dictation history and usage totals.
+
+Only models returning the expected words appear in **Models**. When Gemini handles both stages, a model must pass both checks. A timeout or quota limit can hide a compatible model until you retry. You can still type a model ID manually. Testing never changes the saved model. Results last for this session and are cleared if the key, endpoint or required input changes.
+
+The CLI equivalent is `vox probe gemini --json` or `vox probe openai --json` for untested candidates. Add `--verify` to run the API checks.
 
 ## Command line
 

@@ -70,7 +70,7 @@ struct HistoryView: View {
                 Text(session.config.mode.displayName).foregroundStyle(.secondary)
             } else if let combo = Shortcut(session.config.toggleHotkey) {
                 HStack(spacing: 6) {
-                    Text("Press")
+                    Text(session.config.toggleHotkeyMode == .hold ? LocalizedStringKey("Hold") : "Press")
                     KeyCap(combo.display)
                     Text("to dictate in any app.")
                 }.foregroundStyle(.secondary)
@@ -172,9 +172,13 @@ struct HelpView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Keyboard shortcuts").font(.title2.bold())
             Grid(alignment: .leading, horizontalSpacing: 32, verticalSpacing: 14) {
-                shortcut("Toggle from any app", Shortcut(session.config.toggleHotkey)?.display ?? "Off")
+                ForEach(session.config.dictationShortcuts.indices, id: \.self) { i in
+                    let item = session.config.dictationShortcuts[i]
+                    if item.key != "none" {
+                        shortcut(item.mode == .hold ? "Hold to talk" : "Toggle recording", item.display)
+                    }
+                }
                 shortcut("Open Vox", Shortcut(session.config.openHotkey)?.display ?? "Off")
-                shortcut("Hold to talk", Config.labels[session.config.pttKey] ?? session.config.pttKey.uppercased())
                 shortcut("Dictate in Vox", "Space  /  ⌃R")
                 shortcut("Cancel", "Esc")
                 shortcut("Switch sections", "1 – 5")
@@ -183,7 +187,7 @@ struct HelpView: View {
                 shortcut("Settings", "⌘,")
                 shortcut("Quit", "⌘Q")
             }
-            Text("Global hold keys and auto-paste require Accessibility access.").foregroundStyle(.secondary).fixedSize(
+            Text("Set Hold or Toggle for each shortcut in Settings.").foregroundStyle(.secondary).fixedSize(
                 horizontal: false, vertical: true)
             HStack {
                 Spacer()

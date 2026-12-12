@@ -7,6 +7,9 @@ struct CLI {
           vox [open]                       Open the window
           vox start | stop | toggle        Control recording in the menu bar
           vox cancel | status              Cancel or show the current session
+          vox test-shortcuts               Test shortcuts for 20 seconds without recording
+          vox probe openai|gemini          List catalog candidates without inference
+              --verify                     Test candidates using API quota
           vox transcribe <file>            Transcribe audio
           vox process <text|->             Rewrite text or standard input
           vox modes | history [--limit N]  Inspect modes or transcripts
@@ -25,6 +28,7 @@ struct CLI {
           codex-model, custom-stt-command, glow, glow-intensity, glow-inset,
           glow-corner, glow-thickness, glow-orbit, glow-fade, auto-paste, notify,
           ptt-key, ptt-key-2, toggle-hotkey, open-hotkey, launch-at-startup
+          ptt-key-mode, ptt-key-2-mode, toggle-hotkey-mode (hold or toggle)
         """
     var command: String
     var options = [String: String]()
@@ -45,7 +49,7 @@ struct CLI {
             case "--remove" where command == "set" && (self.args == ["openai-key"] || self.args == ["gemini-key"]):
                 self.args.append(token)
             case "--paste", "--no-paste": options["paste"] = token == "--paste" ? "yes" : "no"
-            case "--preview", "--reset": options[String(token.dropFirst(2))] = "yes"
+            case "--preview", "--reset", "--verify": options[String(token.dropFirst(2))] = "yes"
             case "--mode", "--backend", "--language", "--limit", "--phase", "--message", "--intensity", "--inset",
                 "--corner", "--border-scale", "--orbit-speed", "--fade-ms", "--timeout", "--idle-timeout":
                 guard let value = iterator.next() else { throw VoxError("Missing value for \(token).") }
@@ -120,7 +124,25 @@ struct CLI {
         case "-v", "--version":
             print(
                 "Vox for Mac "
-                    + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.1"))
+                    + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.1"))
+        case "probe":
+            guard args.count == 1, let provider = args.first, ["openai", "gemini"].contains(provider) else {
+                throw VoxError("Use vox probe openai|gemini [--verify].")
+            }
+            let service = WebService(config: c)
+            let probe = try await ModelProbe.discover(provider, using: service)
+            if options["verify"] == "yes" {
+                let result = try await probe.verify(using: service)
+                try emit(
+                    ["verified": result.models, "tested": result.tested, "unavailable": result.unavailable] as JSON,
+                    "Verified \(result.models.count)/\(result.tested) · Unavailable \(result.unavailable)\n"
+                        + result.models.joined(separator: "\n"))
+            } else {
+                try emit(
+                    ["candidates": probe.candidates, "requestLimit": probe.requestLimit] as JSON,
+                    "Untested candidates · up to \(probe.requestLimit) requests with --verify\n"
+                        + probe.candidates.joined(separator: "\n"))
+            }
         case "status":
             let live = try IPC.request(["command": "status"])
             var status = try Self.encoded(c) as! JSON
@@ -128,6 +150,9 @@ struct CLI {
                 status.removeValue(forKey: key)
             }
             status["activeModeName"] = c.mode.name
+            status["pttKeyMode"] = (c.pttKeyMode ?? .hold).rawValue
+            status["pttKey2Mode"] = (c.pttKey2Mode ?? .hold).rawValue
+            status["toggleHotkeyMode"] = (c.toggleHotkeyMode ?? .toggle).rawValue
             status["openaiKeyConfigured"] = Keys.configured("openai")
             status["geminiKeyConfigured"] = Keys.configured("gemini")
             status["guiRunning"] = live != nil
@@ -148,10 +173,13 @@ struct CLI {
             } else {
                 try store.configure {
                     try $0.set(key, value)
+                    if ["ptt-key", "ptt-key-2", "toggle-hotkey", "open-hotkey"].contains(key) {
+                        try $0.validateShortcuts()
+                    }
                     if key == "launch-at-startup" { try Self.login($0.launchAtStartup) }
                 }
             }
-            _ = try IPC.request(["command": "reload"])
+            _ = try IPC.request(["command": "reload", "setting": key])
             try emit(["ok": true, "key": key], "Updated \(key)")
         case "history":
             guard let limit = Int(options["limit"] ?? "20"), limit >= 0 else {
@@ -199,11 +227,17 @@ struct CLI {
             try store.record { $0.append(entry) }
             _ = try? IPC.request(["command": "reload"])
             guard entry.ok else { throw VoxError(entry.error) }
-            if options["paste"] == "yes" { _ = try await Delivery.send(entry.finalText, to: target) }
             var result = try Self.encoded(entry) as! JSON
+            if options["paste"] == "yes" {
+                let outcome = try await Delivery.send(entry.finalText, to: target)
+                result["delivery"] = outcome.rawValue
+                if !json && outcome != .pasteSent {
+                    FileHandle.standardError.write(Data((outcome.message.localized + "\n").utf8))
+                }
+            }
             result["ok"] = true
             try emit(result, entry.finalText)
-        case "toggle", "start", "stop", "cancel", "worker", "glow":
+        case "toggle", "start", "stop", "cancel", "worker", "glow", "test-shortcuts":
             let result = try await remote()
             guard result["ok"] as? Bool == true else { throw VoxError(result.string("error")) }
             try emit(result, result["phase"] as? String ?? "OK")

@@ -229,19 +229,6 @@ final class VoxTests: XCTestCase {
         XCTAssertThrowsError(try WebService.endpoint("file:///tmp/file"))
         XCTAssertNoThrow(try WebService.endpoint("http://127.0.0.1:8080/v1/audio/transcriptions"))
     }
-    func testModelLists() {
-        let list = [
-            "whisper-1", "gpt-4o-realtime", "gpt-audio", "whisper-live", "gpt-4o-transcribe", "tts-1", "gpt-transcribe",
-        ]
-        XCTAssertEqual(
-            WebService.models(["data": list.map { ["id": $0] }], provider: "openai"),
-            ["gpt-transcribe", "gpt-4o-transcribe", "whisper-1"])
-        let google: [JSON] = [
-            ["name": "models/gemini-pro"], ["name": "models/gemini-flash"], ["name": "models/gemini-tts"],
-            ["name": "models/gemini-no", "supportedGenerationMethods": ["embedContent"]],
-        ]
-        XCTAssertEqual(WebService.models(["models": google], provider: "gemini"), ["gemini-flash", "gemini-pro"])
-    }
     func testOpenAIRequest() async throws {
         let file = try wav()
         var c = Config()

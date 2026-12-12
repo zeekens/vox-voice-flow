@@ -41,7 +41,7 @@ final class SessionTests: XCTestCase {
         try s.reload()
         s.deliverText = { _, _ in
             XCTFail("Unexpected delivery")
-            return false
+            return .copied
         }
         return s
     }
@@ -63,14 +63,96 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(s.entry?.finalText, "Hej Superwhisper")
         XCTAssertEqual(s.entry?.language, "sv")
         XCTAssertEqual(s.config.language, "auto")
+        XCTAssertNil(s.lastDelivery)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: s.store.runtime.path).count, 0)
     }
+    @MainActor func testPasteChecksPermissionFocusAndClipboardBeforeSending() async throws {
+        var sends = 0
+        func check(access: Bool = true, focused: Bool = true, unchanged: Bool = true) async throws -> Delivery.Outcome {
+            try await Delivery.paste(
+                allowed: access, targetActive: { focused }, clipboardUnchanged: { unchanged }, modifiers: { [] },
+                post: {
+                    sends += 1
+                    return true
+                })
+        }
+        let denied = try await check(access: false)
+        let switched = try await check(focused: false)
+        let changed = try await check(unchanged: false)
+        XCTAssertEqual(denied, .needsAccess)
+        XCTAssertEqual(switched, .focusChanged)
+        XCTAssertEqual(changed, .clipboardChanged)
+        XCTAssertEqual(sends, 0)
+        let sent = try await check()
+        XCTAssertEqual(sent, .pasteSent)
+        XCTAssertEqual(sends, 1)
+    }
+
+    @MainActor func testPasteRechecksFocusWhileWaitingForShortcutRelease() async throws {
+        var active = true
+        let outcome = try await Delivery.paste(
+            allowed: true, targetActive: { active }, clipboardUnchanged: { true },
+            modifiers: {
+                active = false
+                return .maskCommand
+            },
+            post: {
+                XCTFail("Must not paste after changing apps")
+                return true
+            })
+        XCTAssertEqual(outcome, .focusChanged)
+    }
+
+    @MainActor func testMissingPastePermissionLeavesTranscriptAndExplainsFallback() async throws {
+        let s = try session()
+        s.deliverText = { _, _ in .needsAccess }
+        try s.start()
+        try await waitForPhase("Listening", session: s)
+        try s.stop()
+        try await waitForPhase("Idle", session: s)
+        XCTAssertEqual(s.entry?.finalText, "Hej Superwhisper")
+        XCTAssertEqual(s.message, Delivery.Outcome.needsAccess.message)
+        let status = try await s.handle(["command": "status"])
+        XCTAssertEqual(status["lastDelivery"] as? String, "needsAccess")
+        XCTAssertNil(status["finalText"])
+    }
+
+    @MainActor func testSameShortcutCanHoldOrToggleThroughDelivery() async throws {
+        let s = try session()
+        defer { s.cancel() }
+        var delivered = [String]()
+        s.deliverText = { text, _ in
+            delivered.append(text)
+            return .pasteSent
+        }
+        var press = ShortcutPress()
+        func send(_ down: Bool) {
+            let combo = s.config.dictationShortcuts[2]
+            if let action = press.handle(combo, down: down) { s.shortcut(combo, action) }
+        }
+        s.config.toggleHotkeyMode = .hold
+        send(true)
+        try await waitForPhase("Listening", session: s)
+        send(false)
+        try await waitForPhase("Idle", session: s)
+        XCTAssertEqual(delivered, ["Hej Superwhisper"])
+
+        s.config.toggleHotkeyMode = .toggle
+        send(true)
+        send(false)
+        try await waitForPhase("Listening", session: s)
+        send(true)
+        send(false)
+        try await waitForPhase("Idle", session: s)
+        XCTAssertEqual(delivered, ["Hej Superwhisper", "Hej Superwhisper"])
+    }
+
     @MainActor func testHoldReleaseDuringContinuousSpeech() async throws {
         let s = try session()
         var delivered = [String]()
         s.deliverText = { text, _ in
             delivered.append(text)
-            return false
+            return .copied
         }
         defer { s.cancel() }
         s.hold(true)
@@ -166,7 +248,7 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(text, "Hej Superwhisper")
             try await Task.sleep(for: .milliseconds(200))
             delivered = true
-            return true
+            return .pasteSent
         }
         try s.start()
         try await waitForPhase("Listening", session: s)

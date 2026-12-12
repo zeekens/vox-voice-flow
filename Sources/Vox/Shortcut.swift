@@ -1,6 +1,54 @@
 import Carbon
 import Foundation
 
+enum ShortcutMode: String, Codable {
+    case hold, toggle
+    var label: String { (self == .hold ? "Hold" : "Toggle").localized }
+}
+
+struct DictationShortcut: Equatable {
+    let key: String
+    let mode: ShortcutMode
+    var display: String { Shortcut(key)?.display ?? (Config.labels[key] ?? key.uppercased()).localized }
+    var isModifier: Bool { Self.modifiers.values.contains { $0.key == key } }
+    static let modifiers: [UInt16: (key: String, bit: UInt64)] = [
+        54: ("rcmd", 0x10), 61: ("ralt", 0x40), 62: ("rctrl", 0x2000), 60: ("rshift", 0x04),
+    ]
+}
+
+// Each press has one owner. Repeats and unrelated releases cannot start or
+// finish a recording, even when focus moves between two applications.
+struct ShortcutPress {
+    enum Action: Equatable { case startHold, endHold, toggle, cancelHold }
+    private(set) var current: DictationShortcut?
+
+    mutating func handle(_ shortcut: DictationShortcut, down: Bool) -> Action? {
+        if down {
+            guard current == nil else { return nil }
+            current = shortcut
+            if shortcut.mode == .hold { return .startHold }
+            // Wait for a clean tap before toggling on a modifier. Right
+            // Command used in a chord (for example ⌘V) is not a dictation.
+            return shortcut.isModifier ? nil : .toggle
+        }
+        guard current == shortcut else { return nil }
+        current = nil
+        if shortcut.mode == .hold { return .endHold }
+        return shortcut.isModifier ? .toggle : nil
+    }
+
+    mutating func reset() -> Action? {
+        defer { current = nil }
+        return current?.mode == .hold ? .cancelHold : nil
+    }
+
+    // A click while Command is down is part of a chord, not a standalone
+    // modifier tap. Leave an ongoing press-to-talk or mouse press alone.
+    mutating func mouseDown() {
+        if current?.isModifier == true && current?.mode == .toggle { current = nil }
+    }
+}
+
 struct Shortcut {
     static let keys: [String: Int] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
