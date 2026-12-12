@@ -9,7 +9,19 @@ swift scripts/icon.swift .build/Vox.iconset
 app="dist/Vox.app"
 if [[ "$configuration" == debug ]]; then app=".build/Vox.app"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin/vox" "$app/Contents/MacOS/vox"
+executable="$app/Contents/MacOS/vox"
+cp "$bin/vox" "$executable"
+if [[ "$configuration" == release ]]; then
+    # Strip the packaged copy before signing. Swift's debug map includes absolute paths.
+    strip -S "$executable"
+    if LC_ALL=C grep -aFq -e "/Users/" -e "$PWD/" "$executable"; then
+        echo "Release executable contains a local build path." >&2
+        exit 1
+    else
+        status=$?
+        if [[ "$status" != 1 ]]; then exit "$status"; fi
+    fi
+fi
 cp Resources/Info.plist "$app/Contents/"
 cp LICENSE "$app/Contents/Resources/"
 for loc in Resources/*.lproj; do
@@ -20,6 +32,6 @@ codesign --force --sign "${VOX_SIGN_IDENTITY:--}" --identifier se.zeekens.Vox "$
 codesign --verify --strict "$app"
 if [[ "$configuration" == release ]]; then
     ln -sfn Vox.app/Contents/MacOS/vox dist/vox
-    ditto -c -k --keepParent "$app" dist/Vox-arm64.zip
+    ditto -c -k --norsrc --noextattr --keepParent "$app" dist/Vox-arm64.zip
 fi
 echo "$PWD/$app"
