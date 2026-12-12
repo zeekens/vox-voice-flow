@@ -5,7 +5,7 @@
 | Platform | Get Vox | Toggle |
 | --- | --- | --- |
 | **macOS 26+** · Apple silicon | [Mac ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/mac-v1.1.1/Vox-arm64.zip) · [Mac guide](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md) | <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Space</kbd> |
-| **Windows 10/11** · x64 | [ZIP via Actions](https://github.com/zeekens/vox-voice-clean/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush+is%3Asuccess) · [Setup](docs/desktop.md#windows) | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> |
+| **Windows 10/11** · x64 | [Windows ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/windows-v0.1.0/vox-0.1.0-windows-x64.zip) · [Setup](docs/desktop.md#windows) | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> |
 | **Linux** · Wayland / Omarchy | [Build from source](docs/desktop.md#linux) | Bind `vox toggle` |
 
 For push-to-talk, hold **Right Command** on Mac or **Right Win** on Windows while you speak.
