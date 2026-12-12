@@ -42,6 +42,10 @@
 "Dictation" = "Diktering";
 "Done" = "Færdig";
 "Download" = "Hent";
+"Position" = "Placering";
+"Top margin" = "Øverste margen";
+"Bottom margin" = "Nederste margen";
+"Leave space for the menu bar or Dock. Edge inset applies inside these margins." = "Giv plads til menulinjen eller Dock. Kantindrykningen gælder inden for margenerne.";
 "Edge inset" = "Kantindrykning";
 "English" = "Engelsk";
 "Error" = "Fejl";

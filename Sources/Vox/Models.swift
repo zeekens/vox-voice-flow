@@ -103,6 +103,10 @@ struct Config: Codable, Equatable {
     var borderGlow = true
     var glowIntensity = 0.75
     var glowInset = 12.0
+    // Older configurations have no reserved space above or below the overlay.
+    static let glowMarginRange = 0.0...240.0
+    var glowTopMargin: Double?
+    var glowBottomMargin: Double?
     var glowCornerRadius = 42.0
     var glowBorderScale = 0.6
     var glowOrbitSpeed = 0.3
@@ -199,6 +203,8 @@ struct Config: Codable, Equatable {
         case "glow": borderGlow = try flag()
         case "glow-intensity": glowIntensity = try number(0.1...1, percent: 1)
         case "glow-inset": glowInset = try number(0...40)
+        case "glow-top-margin": glowTopMargin = try number(Self.glowMarginRange)
+        case "glow-bottom-margin": glowBottomMargin = try number(Self.glowMarginRange)
         case "glow-corner": glowCornerRadius = try number(0...120)
         case "glow-thickness": glowBorderScale = try number(0.3...1.3, percent: 2)
         case "glow-orbit": glowOrbitSpeed = try number(0.05...1.5)

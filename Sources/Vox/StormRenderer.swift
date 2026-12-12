@@ -94,9 +94,15 @@ final class StormRenderer: Sendable {
         colorPixelFormat = .bgra8Unorm
         preferredFramesPerSecond = 30
         autoResizeDrawable = false
-        let factor = min(scale, sqrt(5_000_000 / (bounds.width * bounds.height)))
-        drawableSize = CGSize(width: round(bounds.width * factor), height: round(bounds.height * factor))
+        resize(to: bounds, scale: scale)
         update(config: config, phase: phase, hud: hud)
+    }
+
+    func resize(to bounds: CGRect, scale: CGFloat) {
+        if frame != bounds { frame = bounds }
+        let factor = min(scale, sqrt(5_000_000 / (bounds.width * bounds.height)))
+        let size = CGSize(width: round(bounds.width * factor), height: round(bounds.height * factor))
+        if drawableSize != size { drawableSize = size }
     }
 
     required init(coder: NSCoder) { fatalError("Programmatic view") }

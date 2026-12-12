@@ -42,6 +42,10 @@
 "Dictation" = "Dictation";
 "Done" = "Done";
 "Download" = "Download";
+"Position" = "Position";
+"Top margin" = "Top margin";
+"Bottom margin" = "Bottom margin";
+"Leave space for the menu bar or Dock. Edge inset applies inside these margins." = "Leave space for the menu bar or Dock. Edge inset applies inside these margins.";
 "Edge inset" = "Edge inset";
 "English" = "English";
 "Error" = "Error";

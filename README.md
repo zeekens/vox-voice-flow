@@ -34,6 +34,12 @@ In **Vox → Settings → Shortcuts & delivery**, enable **Auto-paste into the a
 
 If the switch is on but Vox still reports missing permission after an update, remove only Vox from the device control list and add `/Applications/Vox.app` again. Reopen Vox if prompted. Run `vox status --json` to check `pasteAllowed` and `lastDelivery` from the running app. A result of `pasteSent` means Vox sent ⌘V. The destination app decides whether its focused control accepts Paste.
 
+### Lightning position
+
+In **Settings → Border glow**, turn on **Preview glow**. Increase **Top margin** to leave the menu bar clear or **Bottom margin** to leave room for the Dock. Both default to zero. **Edge inset** adjusts the border inside that space.
+
+The CLI equivalents are `vox set glow-top-margin 32` and `vox set glow-bottom-margin 80` (0–240 points each).
+
 ## Providers and privacy
 
 | Choice | Speech | Prompt formatting | Setup |
