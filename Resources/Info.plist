@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Vox</string>
+    <key>CFBundleDisplayName</key><string>Vox</string>
+    <key>CFBundleIdentifier</key><string>se.zeekens.Vox</string>
+    <key>CFBundleExecutable</key><string>vox</string>
+    <key>CFBundleIconFile</key><string>Vox.icns</string>
+    <key>CFBundleShortVersionString</key><string>1.1.1</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key><string>Vox records your voice when you start dictation and processes it with your selected speech provider.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Vox uses on-device speech recognition to turn recordings into text.</string>
+</dict>
+</plist>

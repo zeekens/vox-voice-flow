@@ -1,0 +1,217 @@
+import SwiftUI
+
+struct ModesView: View {
+    @ObservedObject var session: Session
+    @State private var draft = Mode.defaults[0]
+    @State private var original: Mode?
+    @State private var confirm = false
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack {
+                List(session.config.modes) { mode in
+                    Button {
+                        edit(mode)
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: mode.symbol).frame(width: 17)
+                            Text(mode.displayName).lineLimit(1)
+                            Spacer()
+                            if mode.id == session.config.activeModeId {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.iris)
+                            }
+                        }.padding(.horizontal, 10).frame(height: 36)
+                            .background(
+                                mode.id == draft.id ? Color.iris.opacity(0.13) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 9)
+                            ).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }.listStyle(.plain).scrollContentBackground(.hidden)
+                Button {
+                    edit(Mode(id: "", name: "", prompt: ""))
+                } label: {
+                    Label("New mode", systemImage: "plus")
+                }
+            }.frame(width: 223)
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Mode name").font(.headline)
+                TextField("Mode name", text: $draft.name).textFieldStyle(.roundedBorder)
+                Text("Instructions").font(.headline)
+                TextEditor(text: $draft.prompt).font(.body).scrollContentBackground(.hidden).padding(9).surface(9)
+                if session.config.postProcessBackend == "none" && !session.config.combined {
+                    Text(
+                        "To apply mode instructions, choose a post-processor in Settings or use Gemini or Antigravity for speech recognition."
+                    ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    if draft.builtin {
+                        Button("Reset") { if let m = Mode.defaults.first(where: { $0.id == draft.id }) { draft = m } }
+                    } else if !draft.id.isEmpty {
+                        Button("Delete", role: .destructive) { confirm = true }.confirmationDialog(
+                            "Delete mode?", isPresented: $confirm
+                        ) {
+                            Button("Delete mode", role: .destructive) {
+                                var c = session.config
+                                c.modes.removeAll { $0.id == draft.id }
+                                if c.activeModeId == draft.id { c.activeModeId = "clean" }
+                                session.config = c
+                                edit(c.mode)
+                            }
+                        }
+                    }
+                    Spacer()
+                    Button("Set active") { session.config.activeModeId = draft.id }.disabled(
+                        draft.id.isEmpty || draft.id == session.config.activeModeId)
+                    Button("Save mode", action: save).buttonStyle(.borderedProminent).disabled(
+                        draft.name.trimmed.isEmpty || draft.prompt.trimmed.isEmpty || original == draft)
+                }
+                Button("Test prompt…") {
+                    session.config.activeModeId = draft.id
+                    session.testDialog = true
+                }
+                .disabled(draft.id.isEmpty || draft != original || session.active)
+            }.padding(.horizontal, 24)
+        }.padding(.horizontal, 15).padding(.bottom, 26).onAppear { edit(session.config.mode) }
+    }
+    func edit(_ m: Mode) {
+        original = m
+        draft = m
+    }
+    func save() {
+        draft.name = draft.name.trimmed
+        draft.prompt = draft.prompt.trimmed
+        if let i = session.config.modes.firstIndex(where: { $0.id == draft.id }) {
+            session.config.modes[i] = draft
+        } else {
+            let slug = draft.name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+            draft.id = slug.isEmpty ? "mode" : slug
+            if session.config.modes.contains(where: { $0.id == draft.id }) {
+                draft.id += "-" + UUID().uuidString.prefix(6)
+            }
+            session.config.modes.append(draft)
+        }
+        original = draft
+        session.report("Mode saved")
+    }
+}
+
+struct VocabularyView: View {
+    @ObservedObject var session: Session
+    @State private var word = ""
+    @State private var from = ""
+    @State private var to = ""
+    @State private var sensitive = false
+    var body: some View {
+        Form {
+            Section("Recognized terms") {
+                Text("Help speech recognition spell names and technical terms.").foregroundStyle(.secondary)
+                HStack {
+                    TextField("Add word or name", text: $word).onSubmit(add)
+                    Button("Add", action: add).disabled(!validWord)
+                }
+                ForEach(session.config.vocabularyTerms, id: \.self) { value in
+                    HStack {
+                        Text(value)
+                        Spacer()
+                        remove { session.config.vocabularyTerms.removeAll { $0 == value } }
+                    }
+                }
+            }
+            Section("Word replacements") {
+                Text(
+                    "Rules run in order after transcription and formatting. Leave the replacement empty to delete a phrase."
+                ).foregroundStyle(.secondary)
+                HStack {
+                    TextField("Heard phrase", text: $from)
+                    Image(systemName: "arrow.right")
+                    TextField("Replace with", text: $to)
+                    Button("Add rule") {
+                        session.config.replacements.append(Rule(from: from.trimmed, to: to, caseSensitive: sensitive))
+                        from = ""
+                        to = ""
+                    }.disabled(from.trimmed.isEmpty)
+                }
+                Toggle("Case sensitive", isOn: $sensitive)
+                ForEach(Array(session.config.replacements.enumerated()), id: \.offset) { i, rule in
+                    HStack {
+                        Text(rule.from)
+                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                        Text(rule.to.isEmpty ? "∅" : rule.to).fontWeight(.medium)
+                        Spacer()
+                        if rule.caseSensitive { Text("Aa").foregroundStyle(.secondary) }
+                        remove { session.config.replacements.remove(at: i) }
+                    }
+                }
+            }
+        }.formStyle(.grouped)
+    }
+    var validWord: Bool {
+        !word.trimmed.isEmpty
+            && !session.config.vocabularyTerms.contains(where: { $0.lowercased() == word.trimmed.lowercased() })
+    }
+    func add() {
+        if validWord {
+            session.config.vocabularyTerms.append(word.trimmed)
+            word = ""
+        }
+    }
+    func remove(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("Remove")
+    }
+}
+
+struct UsageView: View {
+    @ObservedObject var session: Session
+    @State private var reset = false
+    var body: some View {
+        let t = session.ledger.total
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    stat("Requests", t.requests.formatted())
+                    stat("Total tokens", t.totalTokens.formatted())
+                    stat("Audio", Duration.seconds(t.audioSeconds).formatted(.time(pattern: .minuteSecond)))
+                }
+                HStack {
+                    Text("Per-model breakdown").font(.headline)
+                    Spacer()
+                    Button("Reset usage…") { reset = true }.disabled(t.requests == 0).confirmationDialog(
+                        "Reset all usage statistics?", isPresented: $reset
+                    ) {
+                        Button("Reset usage", role: .destructive) { session.updateLedger { $0.usage.removeAll() } }
+                    }
+                }
+                if t.requests == 0 {
+                    ContentUnavailableView(
+                        "No requests yet", systemImage: "chart.bar",
+                        description: Text("Run a dictation to see model usage."))
+                }
+                ForEach(session.ledger.usage) { u in
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text(u.model).font(.headline)
+                            Text(u.backend).foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(u.requests) requests")
+                        }
+                        ProgressView(value: Double(u.requests), total: Double(max(1, t.requests)))
+                        Text(
+                            "\(u.totalTokens) tokens  ·  \(u.inputTokens) in  ·  \(u.outputTokens) out  ·  \(u.audioSeconds,specifier:"%.1f") s"
+                        )
+                        Text("Audio tokens  \(u.audioInputTokens)     Text tokens  \(u.textInputTokens)").font(.caption)
+                            .foregroundStyle(.secondary)
+                    }.padding(18).surface()
+                }
+                Text("Local recognition is counted by duration. Token counts are shown when reported by the provider.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }.padding(.horizontal, 28).padding(.bottom, 24)
+        }
+    }
+    func stat(_ label: LocalizedStringKey, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).font(.title.bold()).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(18).surface()
+    }
+}

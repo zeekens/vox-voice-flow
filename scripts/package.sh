@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+configuration="${1:-release}"
+swift build -c "$configuration" --arch arm64
+bin="$(swift build -c "$configuration" --arch arm64 --show-bin-path)"
+mkdir -p .build/Vox.iconset dist
+swift scripts/icon.swift .build/Vox.iconset
+app="dist/Vox.app"
+if [[ "$configuration" == debug ]]; then app=".build/Vox.app"; fi
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/vox" "$app/Contents/MacOS/vox"
+cp Resources/Info.plist "$app/Contents/"
+cp LICENSE "$app/Contents/Resources/"
+for loc in Resources/*.lproj; do
+    if [[ -d "$loc" ]]; then cp -R "$loc" "$app/Contents/Resources/"; fi
+done
+iconutil --convert icns .build/Vox.iconset --output "$app/Contents/Resources/Vox.icns"
+codesign --force --sign "${VOX_SIGN_IDENTITY:--}" --identifier se.zeekens.Vox "$app"
+codesign --verify --strict "$app"
+if [[ "$configuration" == release ]]; then
+    ln -sfn Vox.app/Contents/MacOS/vox dist/vox
+    ditto -c -k --keepParent "$app" dist/Vox-arm64.zip
+fi
+echo "$PWD/$app"

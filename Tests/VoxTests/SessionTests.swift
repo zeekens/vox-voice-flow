@@ -1,0 +1,218 @@
+import AVFoundation
+import XCTest
+
+@testable import Vox
+
+@MainActor private final class FakeRecorder: RecordingDevice {
+    let url: URL
+    var isRecording = false
+    var currentTime: TimeInterval = 2
+    func record() -> Bool {
+        isRecording = true
+        return true
+    }
+    func stop() { isRecording = false }
+    func updateMeters() {}
+    func averagePower(forChannel channelNumber: Int) -> Float { -15 }
+    init(_ url: URL) throws {
+        self.url = url
+        let writer = try AVAudioFile(forWriting: url, settings: Audio.recordingSettings)
+        let buffer = AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: 16000)!
+        buffer.frameLength = 16000
+        for i in 0..<16000 { buffer.floatChannelData![0][i] = sin(Float(i) * 0.1) * 0.1 }
+        try writer.write(from: buffer)
+        writer.close()
+    }
+}
+
+final class SessionTests: XCTestCase {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    @MainActor private func session(authorized: Bool = true) throws -> Session {
+        let store = Store(root: root)
+        try store.configure {
+            $0.borderGlow = false
+            $0.notifyOnEvents = false
+            $0.transcriptionBackend = "custom"
+            $0.customSttCommand = "printf 'Hej super whisper'"
+        }
+        let s = Session(store: store, microphone: Microphone(authorize: { authorized }, make: { try FakeRecorder($0) }))
+        try s.reload()
+        s.deliverText = { _, _ in
+            XCTFail("Unexpected delivery")
+            return false
+        }
+        return s
+    }
+    @MainActor func waitForPhase(_ expected: String, session: Session) async throws {
+        for _ in 0..<150 {
+            if session.phase == expected { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Expected \(expected), saw \(session.phase) \(session.message)")
+    }
+
+    @MainActor func testStartStopAndNoPaste() async throws {
+        let s = try session()
+        _ = try await s.handle(["command": "start"])
+        try await waitForPhase("Listening", session: s)
+        XCTAssertThrowsError(try s.start())
+        _ = try await s.handle(["command": "stop", "options": ["language": "sv", "paste": "no"]])
+        try await waitForPhase("Idle", session: s)
+        XCTAssertEqual(s.entry?.finalText, "Hej Superwhisper")
+        XCTAssertEqual(s.entry?.language, "sv")
+        XCTAssertEqual(s.config.language, "auto")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: s.store.runtime.path).count, 0)
+    }
+    @MainActor func testHoldReleaseDuringContinuousSpeech() async throws {
+        let s = try session()
+        var delivered = [String]()
+        s.deliverText = { text, _ in
+            delivered.append(text)
+            return false
+        }
+        defer { s.cancel() }
+        s.hold(true)
+        try await waitForPhase("Listening", session: s)
+        // The old release exception was based on wall time, independent of
+        // the recorder's duration. Keep the fake meter loud through that window.
+        try await Task.sleep(for: .seconds(9))
+        XCTAssertGreaterThan(s.level, 0.5)
+        s.hold(false)
+        XCTAssertEqual(s.phase, "Transcribing")
+        try await waitForPhase("Idle", session: s)
+        XCTAssertEqual(delivered, ["Hej Superwhisper"])
+        XCTAssertEqual(s.ledger.history.count, 1)
+    }
+
+    @MainActor func testPreferencesMergeBeforeCLIReload() throws {
+        let s = try session()
+        var changes = 0
+        s.onConfig = { changes += 1 }
+        try s.store.configure {
+            try $0.set("language", "sv")
+            try $0.set("ptt-key", "f14")
+            $0.glowIntensity = 0.62
+        }
+        // The GUI is still showing its previous snapshot.
+        XCTAssertEqual(s.config.language, "auto")
+        s.config.autoPaste = false
+        XCTAssertFalse(s.config.autoPaste)
+        XCTAssertEqual(s.config.language, "sv")
+        XCTAssertEqual(s.config.pttKey, "f14")
+        XCTAssertEqual(s.config.glowIntensity, 0.62)
+        XCTAssertEqual(try s.store.config(), s.config)
+        XCTAssertEqual(changes, 1)
+        try s.store.configure { $0.language = "en" }
+        s.config.vocabularyTerms.append("Åre")
+        XCTAssertEqual(s.config.language, "en")
+        XCTAssertEqual(s.config.vocabularyTerms.last, "Åre")
+        try s.reload()
+        XCTAssertEqual(try s.store.config(), s.config)
+        XCTAssertEqual(changes, 1)
+    }
+
+    @MainActor func testHistorySelectionFollowsVisibleMatches() throws {
+        let s = try session()
+        func row(_ raw: String, _ final: String) -> Entry {
+            Entry(
+                modeId: "clean", modeName: "Clean", language: "en", transcriptionBackend: "apple",
+                postProcessBackend: "none", rawText: raw, finalText: final)
+        }
+        let first = row("one", "Visible A")
+        let hidden = row("unrelated", "hidden")
+        let last = row("Visible B", "two")
+        s.updateLedger { $0.history = [first, hidden, last] }
+        s.selected = hidden.id
+        s.historyQuery = "visible"
+        XCTAssertEqual(s.visibleHistory, [first, last])
+        XCTAssertEqual(s.entry, first)
+        s.moveSelection(by: 1)
+        XCTAssertEqual(s.entry, last)
+        s.moveSelection(by: 1)
+        XCTAssertEqual(s.entry, last)
+        s.moveSelection(by: -1)
+        XCTAssertEqual(s.entry, first)
+        s.updateLedger { $0.history.removeFirst() }
+        XCTAssertEqual(s.entry, last)
+        s.historyQuery = "no matches"
+        s.moveSelection(by: -1)
+        XCTAssertNil(s.selected)
+        XCTAssertNil(s.entry)
+        try s.reload()
+        XCTAssertNil(s.entry)
+        s.historyQuery = ""
+        XCTAssertEqual(s.entry, hidden)
+    }
+    @MainActor func testCancelDuringTailAndRestart() async throws {
+        let s = try session()
+        s.hold(true)
+        try await waitForPhase("Listening", session: s)
+        s.hold(false)
+        s.cancel()
+        try s.start()
+        try await waitForPhase("Listening", session: s)
+        try await Task.sleep(for: .milliseconds(270))
+        XCTAssertTrue(s.listening)
+        XCTAssertTrue(s.ledger.history.isEmpty)
+        s.cancel()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: s.store.runtime.path).isEmpty)
+    }
+    @MainActor func testCancelDuringDelivery() async throws {
+        let s = try session()
+        var delivered = false
+        s.deliverText = { text, _ in
+            XCTAssertEqual(text, "Hej Superwhisper")
+            try await Task.sleep(for: .milliseconds(200))
+            delivered = true
+            return true
+        }
+        try s.start()
+        try await waitForPhase("Listening", session: s)
+        try s.stop()
+        for _ in 0..<100 {
+            if s.entry != nil { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertNotNil(s.entry)
+        s.cancel()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(s.phase, "Idle")
+        XCTAssertEqual(s.message, "Cancelled")
+    }
+    @MainActor func testDeniedMic() async throws {
+        let s = try session(authorized: false)
+        try s.start()
+        try await waitForPhase("Idle", session: s)
+        XCTAssertTrue(s.isError)
+        XCTAssertTrue(s.ledger.history.isEmpty)
+    }
+    @MainActor func testShortModifierChordDoesNotRecord() async throws {
+        let s = try session()
+        s.hold(true)
+        s.cancelHold()
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertFalse(s.active)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.store.runtime.path))
+    }
+    func testInstalledSpeechModels() async throws {
+        guard let directory = ProcessInfo.processInfo.environment["VOX_TEST_SPEECH"] else {
+            throw XCTSkip("Set VOX_TEST_SPEECH to a folder containing en.wav and sv.wav.")
+        }
+        for language in ["en", "sv"] {
+            let url = URL(filePath: directory).appending(path: language + ".wav")
+            let warm = LocalSpeech.warm(Config())
+            let models = await warm.value
+            XCTAssertEqual(models.count, 2)
+            let start = ContinuousClock.now
+            let candidate = try await LocalSpeech.recognize(url, config: Config(), warmup: warm)
+            print(
+                "Prepared local recognition", language, start.duration(to: .now), candidate.language,
+                candidate.confidence)
+            XCTAssertTrue(candidate.language.hasPrefix(language))
+            XCTAssertGreaterThan(candidate.text.count, 10)
+        }
+    }
+}

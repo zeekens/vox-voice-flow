@@ -1,0 +1,98 @@
+# Vox for Mac
+
+A native Swift port of [Vox](https://github.com/zeekens/vox-voice-clean) for Apple silicon and macOS 26 or newer. The app uses SwiftUI and AppKit, AVFoundation, Speech, Accelerate, Metal, Core Animation and Keychain. The default dictation path runs locally. No Qt, Python, FFmpeg or additional runtime is needed to run it.
+
+## Getting started
+
+1. Extract `Vox-arm64.zip` and move `Vox.app` to Applications before granting permissions. For a local build, use `dist/Vox.app`. Closing the window leaves the waveform menu bar item available. Use **Quit Vox** to stop it.
+2. Click **Dictate** and allow microphone access, or use **Import audio** to try an existing clip. In **Settings → Speech**, download a missing English or Swedish speech asset if needed.
+3. In a text editor, press **Control–Option–Space** to start and again to finish. For global hold-to-talk and automatic pasting, allow Vox under **System Settings → Privacy & Security → Accessibility**. If needed, reopen Vox after changing permissions. With no Accessibility permission, paste the result with **⌘V**.
+4. To apply a prompt to local speech, select a **Post-processor** in **Settings → Speech**. With the default *None*, Apple transcribes with punctuation and Vox applies vocabulary replacements. The translation, code, email and custom instructions require a processor or a combined speech provider.
+
+### Keyboard and menu bar
+
+| Action | Default shortcut |
+| --- | --- |
+| Hold to talk | Right Command |
+| Toggle from any app | ⌃⌥Space |
+| Show Vox | ⌘⌥V |
+| Dictate in Vox | Space or ⌃R |
+| Cancel in Vox | Escape |
+| Switch sections | 1–5 |
+| Select and copy a transcript | ↑ / ↓ and C |
+| Shortcuts | ? or F1 |
+
+Change the two hold keys, toggle and open shortcuts in **Settings → Shortcuts & delivery**. Combination keys use physical US key positions. For example, enter `ctrl+alt+space` or `cmd+shift+d`. Enter `none` to unregister a shortcut. Hold keys can use right-side modifiers, F13–F20 or mouse buttons 3–5. The menu bar also supports recording, cancellation, choosing a mode and opening the window.
+
+## Providers and privacy
+
+| Choice | Speech | Prompt formatting | Setup |
+| --- | --- | --- | --- |
+| Apple | On device | On device | Speech assets for recognition. Apple Intelligence must be available for formatting. |
+| OpenAI or compatible server | Yes | Separate stage | Set the key, model and transcription URL. The specified endpoint receives audio and the OpenAI key. |
+| Gemini | Yes | Combined or separate | Set the Google API key and model. |
+| Antigravity | Yes | Combined or separate | Install and sign in to `agy` with permission to read the staged audio. |
+| Codex | — | Separate stage | Sign in to `codex`. Vox uses ephemeral read-only execution. |
+| Superwhisper | Yes | Separate stage | Requires a compatible `superwhisper transcribe <file>` executable. |
+| Custom | Yes | Separate stage | Runs a trusted shell template with `{audio}` or an appended filename. Print text or JSON with a `text` field. |
+
+- **Auto** runs installed English and Swedish dictation models concurrently and selects the higher-confidence transcript per clip. Choose a single language to reduce work. For frequent switching within a sentence, Gemini and Antigravity receive bilingual instructions.
+- Apple speech prepares its models while the microphone records 16 kHz mono PCM. A vectorized 100 ms RMS check rejects silent audio before starting transcription. For longer WAV uploads, Core Audio encodes AAC in M4A for OpenAI and FLAC for Gemini, with the original file as fallback.
+- With combined Gemini or Antigravity recognition, raw history contains the single model response before vocabulary replacements. A separate second stage preserves the initial transcript for retry if formatting fails. **Re-run** uses stored text. Original recordings are deleted after normal completion or cancellation.
+- Online providers and external CLIs can receive speech, transcripts, hints or mode instructions depending on the selected stage. The optional Antigravity streaming worker reuses a session for up to eight turns, restarts when the model changes, and closes after five idle minutes. It respects the CLI's permission checks. Its working directory is private to the user.
+- API keys are stored in macOS Keychain. `OPENAI_API_KEY` and `GEMINI_API_KEY` take priority in processes that inherit them. Use the secure fields for Finder launches. The app looks for command-line tools on PATH and in common Homebrew, per-user and Codex locations.
+- Local settings, usage totals and the latest 500 history entries live under `~/Library/Application Support/Vox`. The app uses owner-only JSON files with locks and atomic replacement. History is plain text. Clearing history and resetting usage are independent operations. Temporary workspaces are under `Runtime`. An interrupted process can leave files there. There is no automatic import from Linux or Windows.
+- When pasting, Vox checks the foreground app and clipboard revision just before sending ⌘V. It leaves the transcript in History if automatic paste cannot proceed. Imported audio and text tests save results without changing the clipboard.
+- The UI includes English, Swedish and Danish strings. Technical errors, some system labels, CLI output and the editable default prompts may appear in English. macOS controls the light or dark appearance. The click-through Metal border responds to the existing microphone level while recording. **Settings → Border glow → Preview glow** simulates speech without using the mic. The shader draws only the edges at up to 30 fps. Reduce Motion freezes the animation and systems without Metal use a static Core Animation outline.
+
+## Command line
+
+The same executable supplies the app and CLI. Use `dist/vox` in this checkout or `/Applications/Vox.app/Contents/MacOS/vox` after moving the bundle. You can symlink that executable into a directory on PATH.
+
+```sh
+dist/vox help
+dist/vox status --json
+dist/vox set stt apple
+dist/vox set language auto
+dist/vox start
+dist/vox stop --no-paste
+dist/vox transcribe clip.wav --language sv --json
+printf '%s' 'Hej super whisper' | dist/vox process - --backend none
+dist/vox modes
+dist/vox history --limit 5
+dist/vox usage --json
+dist/vox glow --phase listening --timeout 1500
+```
+
+Recording commands start the menu bar app when necessary. Stop acknowledges the transition to transcription. Use `status --json` and `history` for the result. File and text commands wait for processing and only request clipboard delivery with `--paste`. As in upstream Vox, `process` defaults to Antigravity when there is no configured processor. Pass `--backend none` for local replacements only.
+
+For a CLI key update, use `vox set openai-key -` or `vox set gemini-key -` with the secret on standard input. Empty input leaves the stored key unchanged. To delete a key, use `vox set openai-key --remove` or `vox set gemini-key --remove`.
+
+The CLI supports `VOX_CONFIG_DIR`, `VOX_DATA_DIR` and `VOX_RUNTIME_DIR` for isolated test sessions. Use the same short, private runtime root for both app and CLI. The runtime socket accepts only same-user peers.
+
+## Building and checking
+
+Use Xcode 26 or newer with Swift 6.2 or newer. Open `Package.swift` in Xcode for development. Run the package script to embed the permissions, localizations and icon.
+
+```sh
+swift test
+scripts/package.sh
+python3 scripts/smoke.py dist/vox --glow
+```
+
+The script generates `dist/Vox.app`, `dist/vox` and `dist/Vox-arm64.zip`. The default signature is ad hoc for local use. Rebuilding can require renewed permission grants. Set `VOX_SIGN_IDENTITY` to use an installed signing identity. The script does not notarize the app.
+
+The smoke test uses temporary stand-ins for online CLIs and temporary settings. Omit `--glow` to skip the visible border. The optional speech test uses the installed English and Swedish models. Generate its two local fixtures with macOS voices as follows.
+
+```sh
+mkdir -p .build/fixtures
+say -v Samantha -o .build/fixtures/en.wav --data-format=LEI16@16000 "Please send the meeting notes to my friend tomorrow morning at nine."
+say -v Alva -o .build/fixtures/sv.wav --data-format=LEI16@16000 "Hej, jag skulle vilja boka ett möte på torsdag klockan åtta."
+VOX_TEST_SPEECH="$PWD/.build/fixtures" swift test
+```
+
+For manual device verification, check a short utterance and a long hold in a text editor, cancel an active job, change focus during processing, and test the selected provider with your own account. Microphone hardware, cross-app events and provider access are outside the automated tests.
+
+## Attribution
+
+Based on Vox at commit `482dccc4f126caf230f0c8105016d02ec6932ec5`. This port implements the application in Swift. The original SVG artwork, vocabulary defaults, mode concepts and translated UI strings are adapted under the [MIT license](LICENSE).
