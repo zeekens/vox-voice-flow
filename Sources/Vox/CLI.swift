@@ -26,6 +26,7 @@ struct CLI {
           stt apple|openai|gemini|agy|superwhisper|custom, post, mode, language,
           openai-key, openai-url, openai-model, gemini-key, gemini-model, agy-model,
           codex-model, custom-stt-command, glow, glow-intensity, glow-inset,
+          glow-top-margin, glow-bottom-margin,
           glow-corner, glow-thickness, glow-orbit, glow-fade, auto-paste, notify,
           ptt-key, ptt-key-2, toggle-hotkey, open-hotkey, launch-at-startup
           ptt-key-mode, ptt-key-2-mode, toggle-hotkey-mode (hold or toggle)
@@ -124,7 +125,7 @@ struct CLI {
         case "-v", "--version":
             print(
                 "Vox for Mac "
-                    + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.1"))
+                    + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.0"))
         case "probe":
             guard args.count == 1, let provider = args.first, ["openai", "gemini"].contains(provider) else {
                 throw VoxError("Use vox probe openai|gemini [--verify].")

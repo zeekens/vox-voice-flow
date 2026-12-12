@@ -279,9 +279,17 @@ struct Preferences: View {
                 }.pickerStyle(.segmented).onChange(of: session.previewPhase) { session.previewGlow() }
             }
         }
+        Section {
+            control("Top margin", margin(\.glowTopMargin), Config.glowMarginRange, "pt")
+            control("Bottom margin", margin(\.glowBottomMargin), Config.glowMarginRange, "pt")
+            control("Edge inset", $session.config.glowInset, 0...40, "pt")
+        } header: {
+            Text("Position")
+        } footer: {
+            Text("Leave space for the menu bar or Dock. Edge inset applies inside these margins.")
+        }
         Section("Appearance") {
             control("Intensity", $session.config.glowIntensity, 0.1...1)
-            control("Edge inset", $session.config.glowInset, 0...40, "pt")
             control("Corner radius", $session.config.glowCornerRadius, 0...120, "pt")
             control("Thickness", $session.config.glowBorderScale, 0.3...1.3)
             control("Orbit speed", $session.config.glowOrbitSpeed, 0.05...1.5)
@@ -289,6 +297,8 @@ struct Preferences: View {
             Button("Reset defaults") {
                 var c = session.config
                 let defaults = Config()
+                c.glowTopMargin = defaults.glowTopMargin
+                c.glowBottomMargin = defaults.glowBottomMargin
                 for path in [
                     \Config.glowIntensity, \.glowInset, \.glowCornerRadius, \.glowBorderScale, \.glowOrbitSpeed,
                     \.glowFadeMs,
@@ -297,6 +307,10 @@ struct Preferences: View {
             }
         }
     }
+    private func margin(_ path: WritableKeyPath<Config, Double?>) -> Binding<Double> {
+        Binding(get: { session.config[keyPath: path] ?? 0 }, set: { session.config[keyPath: path] = $0 })
+    }
+
     func control(
         _ name: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ unit: String = ""
     ) -> some View {

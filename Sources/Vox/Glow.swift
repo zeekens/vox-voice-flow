@@ -29,6 +29,16 @@ import SwiftUI
         storm?.meter = input
     }
 
+    // Reserve empty strips outside the panel, including the halo and status badge.
+    // AppKit measures y from the bottom. Keep the two limits independent on short displays.
+    static func overlayFrame(on screen: CGRect, config: Config) -> CGRect {
+        let limit = min(Config.glowMarginRange.upperBound, max(0, floor((screen.height - 200) / 2)))
+        let top = min(limit, max(0, config.glowTopMargin ?? 0))
+        let bottom = min(limit, max(0, config.glowBottomMargin ?? 0))
+        return CGRect(
+            x: screen.minX, y: screen.minY + bottom, width: screen.width, height: screen.height - top - bottom)
+    }
+
     func show(_ title: String, detail: String, config c: Config, timeout: Int = 0, preview: Bool = false) {
         hideTask?.cancel()
         attachment?.cancel()
@@ -36,13 +46,14 @@ import SwiftUI
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? .main else {
             return
         }
+        let frame = Self.overlayFrame(on: screen.frame, config: c)
         let panel =
             window
             ?? NSPanel(
-                contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+                contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
                 defer: false)
         window = panel
-        panel.setFrame(screen.frame, display: false)
+        panel.setFrame(frame, display: false)
         panel.ignoresMouseEvents = true
         panel.isOpaque = false
         panel.hasShadow = false
@@ -59,12 +70,13 @@ import SwiftUI
             case "Listening": .systemCyan
             default: .systemPurple
             }
-        let root = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
+        let root = NSView(frame: CGRect(origin: .zero, size: frame.size))
         root.wantsLayer = true
         let hud = Self.badge(title, detail: detail, tint: tint)
         let size = hud.fittingSize
         let width = min(size.width, root.bounds.width - 80, 620)
-        let top = max(screen.safeAreaInsets.top, c.glowInset)
+        let reserved = screen.frame.maxY - frame.maxY
+        let top = max(screen.safeAreaInsets.top - reserved, c.glowInset)
         hud.frame = NSRect(
             x: (root.bounds.width - width) / 2, y: root.bounds.height - size.height - top, width: width,
             height: size.height)
@@ -79,11 +91,11 @@ import SwiftUI
             guard !Task.isCancelled, panel.contentView === root else { return }
             if let renderer {
                 let view: StormView
-                if let storm, storm.frame.size == root.bounds.size {
+                if let storm {
                     view = storm
+                    view.resize(to: root.bounds, scale: screen.backingScaleFactor)
                     view.update(config: c, phase: title, hud: pill)
                 } else {
-                    storm?.isPaused = true
                     view = StormView(
                         bounds: root.bounds, renderer: renderer, scale: screen.backingScaleFactor, config: c,
                         phase: title, hud: pill)

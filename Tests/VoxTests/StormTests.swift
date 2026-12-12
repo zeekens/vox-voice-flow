@@ -69,6 +69,32 @@ final class StormTests: XCTestCase {
         XCTAssertNotEqual(pixels, try render(renderer, parameters(1.2, phase: "Transcribing")))
     }
 
+    @MainActor func testMarginsPreserveLegacyGeometryAndRoundTripIndependently() throws {
+        let screen = CGRect(x: -1440, y: -70, width: 1440, height: 900)
+        var old = Config()
+        old.glowInset = 23
+        let encoded = try JSONEncoder().encode(old)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("glowTopMargin"))
+        var config = try JSONDecoder().decode(Config.self, from: encoded)
+        XCTAssertEqual(Glow.overlayFrame(on: screen, config: config), screen)
+        try config.set("glow-top-margin", "32")
+        var frame = Glow.overlayFrame(on: screen, config: config)
+        XCTAssertEqual(frame.minY, screen.minY)
+        XCTAssertEqual(frame.maxY, screen.maxY - 32)
+        try config.set("glow-bottom-margin", "80")
+        config = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
+        frame = Glow.overlayFrame(on: screen, config: config)
+        XCTAssertEqual(frame, CGRect(x: -1440, y: 10, width: 1440, height: 788))
+        XCTAssertEqual(config.glowInset, 23)
+        try config.set("glow-top-margin", "-40")
+        try config.set("glow-bottom-margin", "999")
+        XCTAssertEqual(config.glowTopMargin, 0)
+        XCTAssertEqual(config.glowBottomMargin, 240)
+        XCTAssertThrowsError(try config.set("glow-bottom-margin", "nan"))
+        let small = CGRect(x: 0, y: 0, width: 640, height: 400)
+        XCTAssertEqual(Glow.overlayFrame(on: small, config: config).height, 300)
+    }
+
     @MainActor func testLivePanel() async throws {
         guard ProcessInfo.processInfo.environment["VOX_STORM_LIVE"] == "1" else { return }
         _ = NSApplication.shared
@@ -108,6 +134,16 @@ final class StormTests: XCTestCase {
             XCTAssertGreaterThan(view.age, age + 0.12)
         }
         XCTAssertTrue(view.window === panel)
+        var moved = config
+        moved.glowTopMargin = 36
+        moved.glowBottomMargin = 75
+        let full = panel.frame
+        glow.show("Listening", detail: "Clean Dictation", config: moved, preview: true)
+        let next = try await waitForFrames(after: view.age)
+        XCTAssertTrue(next === view)
+        XCTAssertEqual(panel.frame, Glow.overlayFrame(on: full, config: moved))
+        XCTAssertEqual(next.bounds.size, panel.frame.size)
+        XCTAssertTrue(panel.ignoresMouseEvents)
         glow.hide(config, now: true)
         XCTAssertFalse(panel.isVisible)
         XCTAssertTrue(view.isPaused)
