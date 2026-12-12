@@ -6,15 +6,15 @@
 
 Vox runs on Windows 10 and 11 (x64). The portable package includes Qt. It uses Windows audio capture, a Direct3D 11 recording overlay and the system clipboard.
 
-1. Sign in to GitHub and open the [successful builds on `master`](https://github.com/zeekens/vox-voice-clean/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush+is%3Asuccess).
-2. Open the newest run and download **vox-windows-x64** under **Artifacts**. Extract the download and the portable ZIP inside it. Keep the files together and launch `vox.exe`.
+1. Download the [Windows ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/windows-v0.1.0/vox-0.1.0-windows-x64.zip) for Windows 10 or 11 (x64). The [release page](https://github.com/zeekens/vox-voice-clean/releases/tag/windows-v0.1.0) includes a SHA-256 checksum.
+2. Extract the entire ZIP and run `vox.exe`. Keep the bundled libraries and folders beside it. This portable build is unsigned.
 3. [Choose a speech provider](#speech-and-formatting) and allow microphone access. Focus a text field. Hold **Right Win** while speaking, or press **Ctrl+Alt+Space** once to start and again to finish. **Win+Alt+V** opens Vox.
 
 In **Settings**, choose up to two push-to-talk keys or mouse buttons, change the toggle and open shortcuts, or enable launch at sign-in. If another app owns a shortcut, choose a different one. The tray menu keeps Vox accessible when you close the window.
 
 ### Build on Windows
 
-If an artifact has expired, use a newer run or build from source. Install Visual Studio 2022 with the C++ desktop tools, CMake, Ninja and Qt 6.8 for MSVC 2022 x64, including Multimedia, Shader Tools and SVG. Run PowerShell from the repository root and adjust the Qt path for your installation.
+Install Visual Studio 2022 with the C++ desktop tools, CMake, Ninja and Qt 6.8 for MSVC 2022 x64, including Multimedia, Shader Tools and SVG. Run PowerShell from the repository root and adjust the Qt path for your installation.
 
 ```powershell
 $qt = "C:\Qt\6.8.3\msvc2022_64"
