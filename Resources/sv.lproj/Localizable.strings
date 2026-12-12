@@ -192,6 +192,7 @@
 "Enable Vox in Privacy & Security → Accessibility." = "Aktivera Vox under Integritet och säkerhet → Hjälpmedel.";
 "If Vox is already on, remove it from this list and add Vox from Applications again." = "Om Vox redan är aktiverat tar du bort det från listan och lägger till Vox från Program igen.";
 "Test models" = "Testa modeller";
+"The API key changed. Probe again before testing models." = "API-nyckeln har ändrats. Sök igen innan du testar modeller.";
 "Up to %d API requests. Provider charges may apply." = "Upp till %d API-anrop. Leverantören kan ta ut en avgift.";
 "Each model must transcribe a synthetic recording of “Blue river seven”." = "Varje modell måste transkribera en syntetisk inspelning av ”Blue river seven”.";
 "Each model must return the expected words from a text prompt." = "Varje modell måste svara med de förväntade orden på en textinstruktion.";

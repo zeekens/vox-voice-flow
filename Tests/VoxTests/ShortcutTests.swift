@@ -63,6 +63,41 @@ final class ShortcutTests: XCTestCase {
         }
     }
 
+    func testModifiedClickDisarmsOnlyThePendingModifierTap() {
+        var press = ShortcutPress()
+        let command = DictationShortcut(key: "rcmd", mode: .toggle)
+        let mouse = DictationShortcut(key: "mouse5", mode: .hold)
+        XCTAssertNil(press.handle(command, down: true))
+        press.mouseDown()
+        XCTAssertNil(press.handle(command, down: false))
+        XCTAssertNil(press.handle(command, down: true))
+        press.mouseDown()
+        XCTAssertEqual(press.handle(mouse, down: true), .startHold)
+        press.mouseDown()
+        XCTAssertNil(press.handle(command, down: false))
+        XCTAssertEqual(press.handle(mouse, down: false), .endHold)
+        XCTAssertNil(press.handle(command, down: true))
+        XCTAssertEqual(press.handle(command, down: false), .toggle)
+    }
+
+    @MainActor func testWindowShortcutsStayInMicrophoneFreeTest() async {
+        let session = Session(
+            microphone: Microphone(
+                authorize: {
+                    XCTFail("Window shortcuts must not start a recording during a test")
+                    return false
+                }, make: { _ in throw VoxError("Unexpected audio capture") }))
+        session.testShortcuts()
+        defer { session.testShortcuts(0) }
+        for key in ["ctrl+r", "space"] {
+            session.windowShortcut(key)
+            await Task.yield()
+            XCTAssertFalse(session.active)
+            let shortcut = DictationShortcut(key: key, mode: .toggle)
+            XCTAssertEqual(session.shortcutTest, shortcut.display + " · " + "Toggle".localized)
+        }
+    }
+
     @MainActor func testChangingModeReinstallsWithoutChangingOtherKeys() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

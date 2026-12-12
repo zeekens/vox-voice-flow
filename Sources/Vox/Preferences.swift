@@ -346,6 +346,7 @@ struct APISettings: View {
                     Menu("Models") {
                         ForEach(report.models, id: \.self) { name in
                             Button {
+                                guard validateKey(report.credential) else { return }
                                 model = name
                             } label: {
                                 if name == model {
@@ -404,7 +405,10 @@ struct APISettings: View {
                 }
             }
         }
-        .onAppear { saved = Keys.configured(provider) }
+        .onAppear(perform: refreshKey)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshKey()
+        }
         .onDisappear(perform: cancel)
         .onChange(of: scope) { cancel() }
         .onChange(of: token) { cancel() }
@@ -412,6 +416,24 @@ struct APISettings: View {
             cancel()
             saved = Keys.configured(provider)
         }
+    }
+
+    // Keychain edits from another process can bypass the session's change notifications.
+    private func refreshKey() {
+        saved = Keys.configured(provider)
+        if let expected = pending?.credential ?? session.modelReports[provider]?.credential {
+            _ = validateKey(expected)
+        }
+    }
+
+    private func validateKey(_ expected: ModelProbe.Credential) -> Bool {
+        guard expected.matches(Keys.read(provider)) else {
+            cancel()
+            session.apiKeyChanged(provider)
+            session.report(ModelProbe.Credential.changedMessage, error: true)
+            return false
+        }
+        return true
     }
 
     private func cancel() {
@@ -428,9 +450,9 @@ struct APISettings: View {
         job = Task { @MainActor in
             do {
                 let plan = try await ModelProbe.discover(provider, using: service)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, validateKey(plan.credential) else { return }
                 if plan.candidates.isEmpty {
-                    session.modelReports[provider] = .init(scope: plan.scope, models: [], tested: 0, unavailable: 0)
+                    session.modelReports[provider] = plan.report(models: [], unavailable: 0)
                 } else {
                     pending = plan
                 }
@@ -456,7 +478,7 @@ struct APISettings: View {
                 let result = try await plan.verify(using: service) { value in
                     if !Task.isCancelled { progress = value }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, validateKey(result.credential) else { return }
                 session.modelReports[provider] = result
             } catch {
                 guard !Task.isCancelled else { return }

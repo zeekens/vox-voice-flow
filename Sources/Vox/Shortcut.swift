@@ -41,6 +41,12 @@ struct ShortcutPress {
         defer { current = nil }
         return current?.mode == .hold ? .cancelHold : nil
     }
+
+    // A click while Command is down is part of a chord, not a standalone
+    // modifier tap. Leave an ongoing press-to-talk or mouse press alone.
+    mutating func mouseDown() {
+        if current?.isModifier == true && current?.mode == .toggle { current = nil }
+    }
 }
 
 struct Shortcut {

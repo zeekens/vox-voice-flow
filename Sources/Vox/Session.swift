@@ -235,6 +235,9 @@ enum Page: String, CaseIterable, Identifiable {
             self?.testShortcuts(0)
         }
     }
+    func windowShortcut(_ key: String) {
+        shortcut(.init(key: key, mode: .toggle), .toggle)
+    }
     func shortcut(_ binding: DictationShortcut, _ action: ShortcutPress.Action) {
         if shortcutTest != nil {
             let label: String

@@ -219,14 +219,14 @@ import SwiftUI
             return true
         }
         if event.modifierFlags.contains(.control) && event.keyCode == 15 {
-            if !event.isARepeat { session.toggle() }
+            if !event.isARepeat { session.windowShortcut("ctrl+r") }
             return true
         }
         guard !(window?.firstResponder is NSTextView),
             event.modifierFlags.intersection([.command, .option, .control]).isEmpty
         else { return false }
         switch event.keyCode {
-        case 49: if !event.isARepeat { session.toggle() }
+        case 49: if !event.isARepeat { session.windowShortcut("space") }
         case 122: session.shortcuts = true
         case 125, 126:
             guard session.page == .history, !session.visibleHistory.isEmpty else { return false }

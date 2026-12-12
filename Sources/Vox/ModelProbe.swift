@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // A catalog entry is only a candidate. The picker receives a model only after
@@ -17,23 +18,40 @@ struct ModelProbe {
         }
     }
 
+    // Keep only a fingerprint while waiting for confirmation or showing results.
+    struct Credential: Equatable {
+        private let digest: SHA256.Digest
+        init(_ key: String) { digest = SHA256.hash(data: Data(key.utf8)) }
+        func matches(_ key: String?) -> Bool { key.map(Self.init) == self }
+        static var changedMessage: String { "The API key changed. Probe again before testing models.".localized }
+    }
+
     struct Report {
         let scope: Scope
+        let credential: Credential
         let models: [String]
         let tested: Int
         let unavailable: Int
     }
 
     let scope: Scope
+    let credential: Credential
     let candidates: [String]
     var requestLimit: Int { candidates.count * (scope.audio && scope.text ? 2 : 1) }
 
+    func report(models: [String], unavailable: Int) -> Report {
+        Report(scope: scope, credential: credential, models: models, tested: candidates.count, unavailable: unavailable)
+    }
+
     static func discover(_ provider: String, using service: WebService) async throws -> ModelProbe {
         let scope = Scope(provider, config: service.config)
-        let json = try await service.catalog(provider)
+        let token = try service.apiKey(provider)
+        var catalogService = service
+        catalogService.key = { _ in token }
+        let json = try await catalogService.catalog(provider)
         let current = provider == "gemini" ? service.config.geminiModel : service.config.openaiModel
         let names = candidates(json, scope: scope, current: current)
-        return ModelProbe(scope: scope, candidates: names)
+        return ModelProbe(scope: scope, credential: Credential(token), candidates: names)
     }
 
     private enum Family: Int, CaseIterable {
@@ -41,18 +59,18 @@ struct ModelProbe {
         case flashLite, flash, general
     }
 
-    private static func isPro(_ id: String) -> Bool {
-        id.lowercased().split { !$0.isLetter && !$0.isNumber }.contains("pro")
+    private static func components(_ id: String) -> Set<Substring> {
+        Set(id.lowercased().split { !$0.isLetter && !$0.isNumber })
     }
 
     private static func family(_ item: JSON, name: String, scope: Scope) -> Family? {
         // Exclude Pro before ranking, including a saved ID or an alias of a Pro model.
         // Match a whole component so names such as "flash-production" still work.
-        guard !isPro(name), !isPro(item.string("baseModelId")) else { return nil }
-        let parts = Set(name.split(separator: "-"))
+        let parts = components(name)
+        let excluded: Set<Substring> = ["pro", "live", "realtime", "tts", "embedding", "image", "audio", "streaming"]
         guard !name.isEmpty, name.count <= 200,
             name.allSatisfy({ $0.isLetter || $0.isNumber || "-._/:".contains($0) }),
-            parts.isDisjoint(with: ["live", "realtime", "tts", "embedding", "image", "audio", "streaming"])
+            parts.isDisjoint(with: excluded), components(item.string("baseModelId")).isDisjoint(with: excluded)
         else { return nil }
 
         if scope.provider == "openai" {
@@ -61,8 +79,7 @@ struct ModelProbe {
                 return parts.contains("mini") ? .mini : .transcribe
             }
             if name.contains("whisper") { return .whisper }
-            let words = name.split { !$0.isLetter && !$0.isNumber }
-            if words.contains("asr") || words.contains("stt") {
+            if parts.contains("asr") || parts.contains("stt") {
                 return .otherSpeech
             }
             return nil
@@ -106,9 +123,7 @@ struct ModelProbe {
         let known = [
             "gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1", "gpt-4o-transcribe-diarize",
         ]
-        func rank(_ id: String) -> Int {
-            let name = id.lowercased()
-            if name == saved { return -1 }
+        func rank(_ name: String) -> Int {
             if let index = known.firstIndex(of: name) { return index }
             if name.contains("-hydrogen") { return 5 }
             if name.contains("-neon") { return 6 }
@@ -117,20 +132,26 @@ struct ModelProbe {
         var result = [String]()
         for family in Family.allCases {
             guard let group = buckets[family] else { continue }
-            let hasVersion = group.contains { !$0.hasSuffix("-latest") }
-            let choices = group.filter { id in
+            let hasVersion = group.contains { !$0.lowercased().hasSuffix("-latest") }
+            let choices = group.compactMap { id -> (id: String, base: String, tier: Int)? in
                 let name = id.lowercased()
-                if name == saved { return true }
-                if hasVersion && name.hasSuffix("-latest") { return false }
+                if name != saved && hasVersion && name.hasSuffix("-latest") { return nil }
                 let base = name.replacingOccurrences(
                     of: #"-(preview(-[0-9]+)*|[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{3})$"#,
                     with: "", options: .regularExpression)
-                return name == base || !seen.contains(base)
+                if name == saved { return (id, base, 0) }
+                if name == base { return (id, base, 1) }
+                return (id, base, name == base + "-preview" ? 2 : 3)
             }.sorted { lhs, rhs in
-                if rank(lhs) != rank(rhs) { return rank(lhs) < rank(rhs) }
-                return lhs.compare(rhs, options: [.numeric, .caseInsensitive]) == .orderedDescending
+                if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+                if rank(lhs.base) != rank(rhs.base) { return rank(lhs.base) < rank(rhs.base) }
+                return lhs.id.compare(rhs.id, options: [.numeric, .caseInsensitive]) == .orderedDescending
             }
-            result.append(contentsOf: choices.prefix(2))
+            var selected = Set<String>()
+            for choice in choices where selected.insert(choice.base).inserted {
+                result.append(choice.id)
+                if selected.count == 2 { break }
+            }
         }
         return result
     }
@@ -196,9 +217,9 @@ extension ModelProbe {
         using service: WebService, store: Store = .main, progress: @escaping @MainActor (Int) -> Void = { _ in }
     ) async throws -> Report {
         guard scope == Scope(scope.provider, config: service.config) else { throw CancellationError() }
-        guard !candidates.isEmpty else { return Report(scope: scope, models: [], tested: 0, unavailable: 0) }
-        guard let token = service.key(scope.provider), !token.isEmpty else {
-            throw VoxError("Add an API key in Settings.")
+        guard !candidates.isEmpty else { return report(models: [], unavailable: 0) }
+        guard let token = service.key(scope.provider), credential.matches(token) else {
+            throw VoxError(Credential.changedMessage)
         }
         let dir = try store.scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -226,8 +247,8 @@ extension ModelProbe {
             }
         }
         try Task.checkCancellation()
-        return Report(
-            scope: scope, models: candidates.filter { results[$0] == .passed }, tested: results.count,
+        return report(
+            models: candidates.filter { results[$0] == .passed },
             unavailable: results.values.filter { $0 == .unavailable }.count)
     }
 }

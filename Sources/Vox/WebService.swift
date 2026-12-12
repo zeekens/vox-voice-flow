@@ -82,12 +82,17 @@ struct WebService {
         return url
     }
 
-    private func request(_ provider: String, url: URL, body: Data? = nil, type: String = "application/json")
-        async throws -> JSON
-    {
+    func apiKey(_ provider: String) throws -> String {
         guard let token = key(provider), !token.isEmpty else {
             throw VoxError("Add an API key in Settings → \(Config.labels[provider] ?? provider).")
         }
+        return token
+    }
+
+    private func request(_ provider: String, url: URL, body: Data? = nil, type: String = "application/json")
+        async throws -> JSON
+    {
+        let token = try apiKey(provider)
         var req = URLRequest(url: url, timeoutInterval: timeout)
         if provider == "gemini" {
             req.setValue(token, forHTTPHeaderField: "x-goog-api-key")

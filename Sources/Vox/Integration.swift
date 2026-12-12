@@ -180,13 +180,16 @@ import Carbon
         }
         var localMask: NSEvent.EventTypeMask = [.keyDown]
         if useMouse { localMask.formUnion(mouse) }
-        if useModifier && !globalModifiers { localMask.insert(.flagsChanged) }
+        if useModifier && !globalModifiers {
+            localMask.formUnion([.flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown])
+        }
         if let local = NSEvent.addLocalMonitorForEvents(
             matching: localMask,
             handler: { [weak self] event in
                 guard let self else { return event }
                 switch event.type {
                 case .flagsChanged: self.modifier(event.keyCode, flags: UInt64(event.modifierFlags.rawValue))
+                case .leftMouseDown, .rightMouseDown: self.press.mouseDown()
                 case .otherMouseDown, .otherMouseUp: self.mouseButton(event)
                 case .keyDown:
                     if !self.globalModifiers { self.cancelModifierChord() }
@@ -202,9 +205,10 @@ import Carbon
     }
 
     private func installModifierTap() {
-        // Only use flags to identify a right-side modifier. Any key down
-        // disqualifies a modifier tap without reading the character typed.
-        let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+        // Only flags identify the modifier. Other events disarm a pending
+        // tap without inspecting typed characters or mouse locations.
+        let events: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
             eventsOfInterest: mask,
@@ -217,6 +221,7 @@ import Carbon
                         object.reset()
                         if let tap = object.tap { CGEvent.tapEnable(tap: tap, enable: true) }
                     case .keyDown: object.cancelModifierChord()
+                    case .leftMouseDown, .rightMouseDown, .otherMouseDown: object.press.mouseDown()
                     case .flagsChanged:
                         let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
                         object.modifier(code, flags: event.flags.rawValue)
@@ -246,6 +251,7 @@ import Carbon
         handle(shortcut, down: down)
     }
     private func mouseButton(_ event: NSEvent) {
+        if event.type == .otherMouseDown { press.mouseDown() }
         let key = "mouse\(event.buttonNumber + 1)"
         guard let shortcut = shortcuts.first(where: { $0.key == key }) else { return }
         handle(shortcut, down: event.type == .otherMouseDown)

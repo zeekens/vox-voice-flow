@@ -29,6 +29,8 @@ final class ModelProbeTests: XCTestCase {
         let wrong = [
             "gpt-4o", "gpt-4o-realtime", "gpt-audio", "whisper-live", "tts-1", "gpt-live-transcribe",
             "gpt-realtime-whisper", "text-embedding-3-small", "assistant", "fasttext",
+            "company/whisper_live", "whisper:realtime", "whisper.TTS", "vendor/audio_whisper",
+            "streaming/stt", "company.asr_image", "embedding:transcribe",
         ]
         XCTAssertEqual(ids(wrong), [])
         let supported = [
@@ -80,6 +82,22 @@ final class ModelProbeTests: XCTestCase {
         XCTAssertFalse(names().contains("gemini-3.5-transcribe"))
     }
 
+    func testStableModelsAndDistinctVersionsTakePriorityOverPreviewAliases() {
+        let stable = "gemini-2.5-flash"
+        let preview = "gemini-3-flash-preview"
+        let snapshot = preview + "-06-03"
+        func names(_ models: [String], saved: String = "") -> [String] {
+            let catalog: [JSON] = models.map {
+                ["name": "models/" + $0, "supportedGenerationMethods": ["generateContent"]]
+            }
+            return ModelProbe.candidates(["models": catalog], scope: .init("gemini", config: Config()), current: saved)
+        }
+        XCTAssertEqual(names([snapshot, preview, stable]), [stable, preview])
+        XCTAssertEqual(names([snapshot, preview, stable, "gemini-3-flash"]), ["gemini-3-flash", stable])
+        XCTAssertEqual(names([stable, preview, snapshot, "gemini-3-flash"], saved: snapshot), [snapshot, stable])
+        XCTAssertEqual(names([snapshot, preview]), [preview])
+    }
+
     func testProModelsNeverCountTowardsTestRequests() {
         let names = [
             "gemini-pro-latest", "gemini-2.5-pro", "gemini-3.1-Pro-preview", "gemini-4-pro-transcribe",
@@ -97,7 +115,7 @@ final class ModelProbeTests: XCTestCase {
             let scope = ModelProbe.Scope("gemini", config: config)
             let ids = ModelProbe.candidates(["models": catalog], scope: scope, current: "gemini-4-flash-pro")
             XCTAssertEqual(ids, ["gemini-3.5-flash-production"])
-            XCTAssertEqual(ModelProbe(scope: scope, candidates: ids).requestLimit, limit)
+            XCTAssertEqual(ModelProbe(scope: scope, credential: .init("test-key"), candidates: ids).requestLimit, limit)
         }
         let proxy = ["data": [["id": "whisper-pro"], ["id": "company/stt_pro"], ["id": "gpt-pro-transcribe"]]]
         XCTAssertTrue(ModelProbe.candidates(proxy, scope: .init("openai", config: Config())).isEmpty)
@@ -156,17 +174,41 @@ final class ModelProbeTests: XCTestCase {
         XCTAssertEqual(report.tested, 2)
     }
 
+    func testChangedKeyRequiresANewProbeBeforeBillableRequests() async throws {
+        var web = service(audio: false, text: true)
+        var reads = 0
+        web.key = { _ in
+            reads += 1
+            return reads == 1 ? "test-key" : "another-account"
+        }
+        let plan = try await ModelProbe.discover("gemini", using: web)
+        XCTAssertEqual(reads, 1, "All catalog pages must use the same key")
+        XCTAssertFalse(plan.candidates.isEmpty)
+        do {
+            _ = try await plan.verify(using: web, store: store)
+            XCTFail("The changed key must be rejected before sending a test request")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, ModelProbe.Credential.changedMessage)
+        }
+        let report = try await plan.verify(using: service(audio: false, text: true), store: store)
+        XCTAssertTrue(report.credential.matches("test-key"))
+        XCTAssertFalse(report.credential.matches("another-account"))
+        XCTAssertFalse(report.credential.matches(nil))
+    }
+
     @MainActor func testReportInvalidation() throws {
         let s = Session(store: store)
         s.config.transcriptionBackend = "gemini"
         s.modelReports["gemini"] = .init(
-            scope: .init("gemini", config: s.config), models: ["x"], tested: 1, unavailable: 0)
+            scope: .init("gemini", config: s.config), credential: .init("test-key"), models: ["x"], tested: 1,
+            unavailable: 0)
         s.config.geminiModel = "x"
         XCTAssertNotNil(s.modelReports["gemini"])
         s.config.postProcessBackend = "gemini"
         XCTAssertNil(s.modelReports["gemini"])
         s.modelReports["openai"] = .init(
-            scope: .init("openai", config: s.config), models: ["x"], tested: 1, unavailable: 0)
+            scope: .init("openai", config: s.config), credential: .init("test-key"), models: ["x"], tested: 1,
+            unavailable: 0)
         s.apiKeyChanged("openai")
         XCTAssertNil(s.modelReports["openai"])
     }

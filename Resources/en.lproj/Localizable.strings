@@ -192,6 +192,7 @@
 "Enable Vox in Privacy & Security → Accessibility." = "Enable Vox in Privacy & Security → Accessibility.";
 "If Vox is already on, remove it from this list and add Vox from Applications again." = "If Vox is already on, remove it from this list and add Vox from Applications again.";
 "Test models" = "Test models";
+"The API key changed. Probe again before testing models." = "The API key changed. Probe again before testing models.";
 "Up to %d API requests. Provider charges may apply." = "Up to %d API requests. Provider charges may apply.";
 "Each model must transcribe a synthetic recording of “Blue river seven”." = "Each model must transcribe a synthetic recording of “Blue river seven”.";
 "Each model must return the expected words from a text prompt." = "Each model must return the expected words from a text prompt.";
