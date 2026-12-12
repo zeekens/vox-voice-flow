@@ -1,12 +1,12 @@
 # Vox for Windows and Linux
 
-[Overview](../README.md) · [Windows](#windows) · [Linux](#linux) · [Speech and formatting](#speech-and-formatting) · [Shortcuts](#shortcuts) · [Command line](#command-line) · [Mac guide](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md)
+[Overview](../README.md) · [Windows](#windows) · [Linux](#linux) · [Speech and formatting](#speech-and-formatting) · [Shortcuts](#shortcuts) · [Command line](#command-line) · [Mac guide](https://github.com/zeekens/vox-voice-flow/blob/macos/README.md)
 
 ## Windows
 
 Vox runs on Windows 10 and 11 (x64). The portable package includes Qt. It uses Windows audio capture, a Direct3D 11 recording overlay and the system clipboard.
 
-1. Download the [Windows ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/windows-v0.2.0/vox-0.2.0-windows-x64.zip) for Windows 10 or 11 (x64). The [release page](https://github.com/zeekens/vox-voice-clean/releases/tag/windows-v0.2.0) includes a SHA-256 checksum.
+1. Download the [Windows ZIP](https://github.com/zeekens/vox-voice-flow/releases/download/windows-v0.2.0/vox-0.2.0-windows-x64.zip) for Windows 10 or 11 (x64). The [release page](https://github.com/zeekens/vox-voice-flow/releases/tag/windows-v0.2.0) includes a SHA-256 checksum.
 2. Extract the entire ZIP and run `vox.exe`. Keep the bundled libraries and folders beside it. This portable build is unsigned.
 3. [Choose a speech provider](#speech-and-formatting) and allow microphone access. Focus a text field. Hold **Right Win** while speaking, or press **Ctrl+Alt+Space** once to start and again to finish. **Win+Alt+V** opens Vox.
 
@@ -81,7 +81,7 @@ In **History**, compare the raw transcript with the formatted result or choose *
 
 ## Command line
 
-Run `vox` from your PATH. In PowerShell, use `.\vox.exe` from the extracted portable folder. The [Mac CLI](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md#command-line) ships inside the app bundle.
+Run `vox` from your PATH. In PowerShell, use `.\vox.exe` from the extracted portable folder. The [Mac CLI](https://github.com/zeekens/vox-voice-flow/blob/macos/README.md#command-line) ships inside the app bundle.
 
 ```sh
 vox status --json

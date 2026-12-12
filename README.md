@@ -4,8 +4,8 @@
 
 | Platform | Get Vox | Toggle |
 | --- | --- | --- |
-| **macOS 26+** · Apple silicon | [Mac ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/mac-v1.4.0/Vox-arm64.zip) · [Mac guide](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md) | <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Space</kbd> |
-| **Windows 10/11** · x64 | [Windows ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/windows-v0.2.0/vox-0.2.0-windows-x64.zip) · [Setup](docs/desktop.md#windows) | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> |
+| **macOS 26+** · Apple silicon | [Mac ZIP](https://github.com/zeekens/vox-voice-flow/releases/download/mac-v1.4.0/Vox-arm64.zip) · [Mac guide](https://github.com/zeekens/vox-voice-flow/blob/macos/README.md) | <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Space</kbd> |
+| **Windows 10/11** · x64 | [Windows ZIP](https://github.com/zeekens/vox-voice-flow/releases/download/windows-v0.2.0/vox-0.2.0-windows-x64.zip) · [Setup](docs/desktop.md#windows) | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> |
 | **Linux** · Wayland / Omarchy | [Build from source](docs/desktop.md#linux) | Bind `vox toggle` |
 
 For push-to-talk, hold **Right Command** on Mac or **Right Win** on Windows while you speak.
@@ -18,9 +18,9 @@ For push-to-talk, hold **Right Command** on Mac or **Right Win** on Windows whil
 
 ## Get started
 
-- **Mac** uses on-device speech by default. Unzip the download, move `Vox.app` to Applications and allow microphone access and [auto-paste](https://github.com/zeekens/vox-voice-clean/blob/macos/README.md#auto-paste-and-macos-permissions).
+- **Mac** uses on-device speech by default. Unzip the download, move `Vox.app` to Applications and allow microphone access and [auto-paste](https://github.com/zeekens/vox-voice-flow/blob/macos/README.md#auto-paste-and-macos-permissions).
 - **Windows and Linux** use Antigravity CLI by default. Install and sign in to `agy` or choose [another provider](docs/desktop.md#speech-and-formatting) in Settings. Cloud providers receive the audio or text they process.
 
 Keep your wording with **Raw Verbatim**, or use a formatter to turn a voice note into an email, a code prompt or a translation. Add names in **Vocabulary** and find past transcripts in **History**.
 
-[Shortcuts](docs/desktop.md#shortcuts) · [Command line](docs/desktop.md#command-line) · [Mac source](https://github.com/zeekens/vox-voice-clean/tree/macos) · [MIT license](LICENSE)
+[Shortcuts](docs/desktop.md#shortcuts) · [Command line](docs/desktop.md#command-line) · [Mac source](https://github.com/zeekens/vox-voice-flow/tree/macos) · [MIT license](LICENSE)
