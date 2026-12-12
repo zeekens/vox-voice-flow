@@ -1,6 +1,6 @@
 # Vox for Mac
 
-A native Swift port of [Vox](https://github.com/zeekens/vox-voice-clean) for Apple silicon and macOS 26 or newer. The app uses SwiftUI and AppKit, AVFoundation, Speech, Accelerate, Metal, Core Animation and Keychain. The default dictation path runs locally. No Qt, Python, FFmpeg or additional runtime is needed to run it.
+A native Swift port of [Vox](https://github.com/zeekens/vox-voice-flow) for Apple silicon and macOS 26 or newer. The app uses SwiftUI and AppKit, AVFoundation, Speech, Accelerate, Metal, Core Animation and Keychain. The default dictation path runs locally. No Qt, Python, FFmpeg or additional runtime is needed to run it.
 
 ## Getting started
 
