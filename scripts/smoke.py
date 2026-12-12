@@ -123,7 +123,9 @@ print('{"text":"Hej super whisper"}')
     assert state["guiRunning"] and state["phase"] == "Idle"
     pid = state["pid"]
     cmd = subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True).strip()
-    assert cmd == str(binary) + " --background", cmd
+    # macOS can report /tmp for an executable resolved through /private/tmp.
+    path, _, flag = cmd.rpartition(" ")
+    assert flag == "--background" and Path(path).samefile(binary), cmd
     os.kill(pid, signal.SIGTERM)
     for i in range(30):
         if not cli("status")["guiRunning"]:

@@ -75,12 +75,23 @@ final class StormTests: XCTestCase {
         let config = Config()
         let glow = Glow()
         defer { glow.hide(config, now: true) }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // The Metal view attaches asynchronously. Wait for actual frames in
+        // each phase rather than assuming a fixed GPU startup time.
+        func waitForFrames(after previous: Double) async throws -> StormView {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+            repeat {
+                try await Task.sleep(for: .milliseconds(40))
+                if let view = NSApp.windows.compactMap({ panel in
+                    panel.contentView?.subviews.compactMap { $0 as? StormView }.first
+                }).first, reduceMotion || view.age > previous + 0.12 {
+                    return view
+                }
+            } while ContinuousClock.now < deadline
+            throw VoxError("Timed out waiting for the Metal overlay to draw.")
+        }
         glow.show("Listening", detail: "Clean Dictation", config: config, preview: true)
-        try await Task.sleep(for: .milliseconds(800))
-        let view = try XCTUnwrap(
-            NSApp.windows.compactMap { panel in
-                panel.contentView?.subviews.compactMap { $0 as? StormView }.first
-            }.first)
+        let view = try await waitForFrames(after: 0)
         let panel = try XCTUnwrap(view.window)
         XCTAssertTrue(panel.isVisible)
         XCTAssertTrue(panel.ignoresMouseEvents)
@@ -90,8 +101,9 @@ final class StormTests: XCTestCase {
         let age = view.age
         print("Metal view", view.drawableSize, "animation seconds", age)
         glow.show("Transcribing", detail: "Clean Dictation", config: config, preview: true)
-        try await Task.sleep(for: .milliseconds(600))
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        let processingView = try await waitForFrames(after: age)
+        XCTAssertTrue(processingView === view)
+        if !reduceMotion {
             XCTAssertGreaterThan(age, 0.12)
             XCTAssertGreaterThan(view.age, age + 0.12)
         }
