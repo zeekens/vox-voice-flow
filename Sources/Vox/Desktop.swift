@@ -51,11 +51,11 @@ import SwiftUI
         session.onConfig = { [weak self] in
             guard let self else { return }
             session.keyWarning = keys.install(session.config)
+            session.globalModifiers = keys.globalModifiers
         }
-        keys.hold = { [weak session] down in session?.hold(down) }
-        keys.toggle = { [weak session] in session?.toggle() }
+        keys.action = { [weak session] key, action in session?.shortcut(key, action) }
+        session.resetShortcutPress = { [weak keys] in keys?.reset() }
         keys.open = { [weak self] in self?.show() }
-        keys.cancel = { [weak session] in session?.cancelHold() }
         keys.windowKey = { [weak self] in self?.handle($0) ?? false }
         session.onConfig()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -68,15 +68,20 @@ import SwiftUI
             self, selector: #selector(sleepNow), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(sleepNow), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(refreshPermissions), name: NSWorkspace.didActivateApplicationNotification,
+            object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(refreshPermissions), name: NSWorkspace.didWakeNotification, object: nil)
         if !background { show() }
     }
-    func applicationDidBecomeActive(_ notification: Notification) {
-        if AXIsProcessTrusted() != session.trusted { session.permissions() }
-    }
+    @objc private func refreshPermissions() { session.permissions() }
+    func applicationDidBecomeActive(_ notification: Notification) { refreshPermissions() }
     func applicationDidResignActive(_ notification: Notification) {
-        if !session.trusted { session.cancelHold() }
+        keys.resignActive()
     }
     @objc func sleepNow() {
+        keys.reset()
         if session.active { session.cancel() }
         session.endPreview()
     }
@@ -90,6 +95,7 @@ import SwiftUI
     }
     func applicationWillTerminate(_ notification: Notification) {
         shuttingDown = true
+        keys.uninstall()
         session.cancel()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
@@ -162,10 +168,18 @@ import SwiftUI
         }
         menu.addItem(withTitle: "Mode".localized, action: nil, keyEquivalent: "").submenu = modes
         menu.addItem(.separator())
+        if !session.inputMonitoring && session.config.dictationShortcuts.contains(where: \.isModifier) {
+            add("Allow Input Monitoring", #selector(allowInput))
+        }
+        if session.config.autoPaste && !session.pasteAllowed {
+            add("Allow auto-paste", #selector(allowPaste))
+        }
         add("Settings…", #selector(settings), ",")
         menu.addItem(
             withTitle: "Quit Vox".localized, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
+    @objc private func allowInput() { session.requestInputMonitoring() }
+    @objc private func allowPaste() { session.requestPasteAccess() }
     private func setupMenu() {
         let bar = NSMenu()
         func submenu(_ title: String) -> NSMenu {

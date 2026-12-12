@@ -40,9 +40,13 @@ enum Page: String, CaseIterable, Identifiable {
     @Published private var settings = Config() {
         didSet {
             guard oldValue != config else { return }
-            if [oldValue.pttKey, oldValue.pttKey2, oldValue.openHotkey, oldValue.toggleHotkey] != [
-                config.pttKey, config.pttKey2, config.openHotkey, config.toggleHotkey,
-            ] {
+            for provider in ["openai", "gemini"]
+            where ModelProbe.Scope(provider, config: oldValue)
+                != ModelProbe.Scope(provider, config: config)
+            {
+                modelReports[provider] = nil
+            }
+            if oldValue.dictationShortcuts != config.dictationShortcuts || oldValue.openHotkey != config.openHotkey {
                 onConfig()
             }
             if !config.borderGlow {
@@ -62,14 +66,21 @@ enum Page: String, CaseIterable, Identifiable {
     @Published var raw = false
     @Published var testDialog = false
     @Published var shortcuts = false
+    @Published var modelReports = [String: ModelProbe.Report]()
+    @Published var keyRevision = [String: Int]()
     @Published var keyWarning = ""
-    @Published var trusted = AXIsProcessTrusted()
+    @Published var pasteAllowed = CGPreflightPostEventAccess()
+    private(set) var lastDelivery: Delivery.Outcome?
+    @Published var inputMonitoring = CGPreflightListenEventAccess()
+    @Published var globalModifiers = false
+    @Published private(set) var shortcutTest: String?
+    private var testTimer: Task<Void, Never>?
     @Published var mic = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published var preview = false
     @Published var previewPhase = "Listening"
     let store: Store
     let micDevice: Microphone
-    var deliverText: (String, NSRunningApplication?) async throws -> Bool = Delivery.send
+    var deliverText: (String, NSRunningApplication?) async throws -> Delivery.Outcome = Delivery.send
     private var warmup: LocalSpeech.Warmup?
     init(store: Store = .main, microphone: Microphone = Microphone()) {
         self.store = store
@@ -79,6 +90,7 @@ enum Page: String, CaseIterable, Identifiable {
     var onState: () -> Void = {}
     var onOpen: () -> Void = {}
     var onConfig: () -> Void = {}
+    var resetShortcutPress: () -> Void = {}
     var active: Bool { phase != "Idle" }
     var listening: Bool { phase == "Listening" }
     var entry: Entry? { visibleHistory.first { $0.id == selected } }
@@ -97,6 +109,11 @@ enum Page: String, CaseIterable, Identifiable {
     func reload() throws {
         settings = try store.config()
         ledger = try store.ledger()
+    }
+
+    func apiKeyChanged(_ provider: String) {
+        modelReports[provider] = nil
+        keyRevision[provider, default: 0] += 1
     }
     private func refreshHistory() {
         visibleHistory =
@@ -135,9 +152,23 @@ enum Page: String, CaseIterable, Identifiable {
         } catch { report(error.localizedDescription, error: true) }
     }
     func permissions() {
-        trusted = AXIsProcessTrusted()
-        mic = AVCaptureDevice.authorizationStatus(for: .audio)
-        onConfig()
+        let access = CGPreflightPostEventAccess()
+        let input = CGPreflightListenEventAccess()
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        if access != pasteAllowed { pasteAllowed = access }
+        if microphone != mic { mic = microphone }
+        if input != inputMonitoring {
+            inputMonitoring = input
+            onConfig()
+        }
+    }
+    func requestInputMonitoring() {
+        if !CGRequestListenEventAccess() { privacy("ListenEvent") }
+        permissions()
+    }
+    func requestPasteAccess() {
+        if !CGRequestPostEventAccess() { privacy("Accessibility") }
+        permissions()
     }
     func askMic() {
         if mic == .notDetermined {
@@ -168,11 +199,11 @@ enum Page: String, CaseIterable, Identifiable {
             glow.hide(config)
         }
     }
-    private func signal(_ title: String, _ detail: String = "") {
+    private func signal(_ title: String, _ detail: String = "", needsAttention: Bool = false) {
         if snapshot.borderGlow {
             glow.show(
                 title, detail: detail.isEmpty ? snapshot.mode.name : detail, config: snapshot,
-                timeout: title == "Completed" ? 1100 : title == "Error" ? 4500 : 0)
+                timeout: needsAttention || title == "Error" ? 4500 : title == "Completed" ? 1100 : 0)
         } else if snapshot.notifyOnEvents && Bundle.main.bundleIdentifier != nil {
             let body = detail.isEmpty ? snapshot.mode.name : detail
             Task {
@@ -191,6 +222,38 @@ enum Page: String, CaseIterable, Identifiable {
             if listening { try stop() } else if active { cancel() } else { try start() }
         } catch { report(error.localizedDescription, error: true) }
     }
+    func testShortcuts(_ milliseconds: Int = 20000) {
+        testTimer?.cancel()
+        if shortcutTest != nil { resetShortcutPress() }
+        guard !active, milliseconds > 0 else {
+            shortcutTest = nil
+            return
+        }
+        shortcutTest = ""
+        testTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(min(milliseconds, 60000))) } catch { return }
+            self?.testShortcuts(0)
+        }
+    }
+    func shortcut(_ binding: DictationShortcut, _ action: ShortcutPress.Action) {
+        if shortcutTest != nil {
+            let label: String
+            switch action {
+            case .startHold: label = "Hold"
+            case .endHold: label = "Released"
+            case .toggle: label = "Toggle"
+            case .cancelHold: label = "Cancelled"
+            }
+            shortcutTest = binding.display + " · " + label.localized
+            return
+        }
+        switch action {
+        case .startHold: hold(true)
+        case .endHold: hold(false)
+        case .toggle: toggle()
+        case .cancelHold: cancelHold()
+        }
+    }
     func hold(_ down: Bool) {
         if down {
             guard !active else { return }
@@ -203,9 +266,11 @@ enum Page: String, CaseIterable, Identifiable {
     func cancelHold() { if isHold { cancel() } }
     func start(held: Bool = false, overrides: [String: String] = [:]) throws {
         guard !active else { throw VoxError("Vox is already active.") }
+        if shortcutTest != nil { testShortcuts(0) }
         snapshot = try CLI.overrides(overrides, config: config)
         options = overrides
         target = NSWorkspace.shared.frontmostApplication
+        lastDelivery = nil
         isHold = held
         generation += 1
         let token = generation
@@ -308,14 +373,18 @@ enum Page: String, CaseIterable, Identifiable {
             if visibleHistory.first?.id == entry.id { selected = entry.id }
             if !deliver { page = .history }
             guard entry.ok else { throw VoxError(entry.error) }
-            var detail = "Saved to History"
+            var outcome: Delivery.Outcome?
             if deliver {
-                let sent = try await deliverText(entry.finalText, paste ? target : nil)
-                detail = sent ? "Pasted" : "Copied to clipboard"
+                outcome = try await deliverText(entry.finalText, paste ? target : nil)
             }
             guard token == generation else { return }
+            if let outcome {
+                lastDelivery = outcome
+                if outcome == .needsAccess { pasteAllowed = false }
+            }
+            let detail = outcome?.message ?? "Saved to History"
             finish()
-            signal("Completed", detail)
+            signal("Completed", detail, needsAttention: deliver && paste && outcome != .pasteSent && outcome != .copied)
             report(detail)
         } catch {
             if token == generation { fail(error) }
@@ -364,13 +433,24 @@ enum Page: String, CaseIterable, Identifiable {
             return [
                 "ok": true, "pid": getpid(), "recording": listening, "busy": active, "phase": phase,
                 "warmWorkerRunning": await AgyWorker.shared.running,
+                "accessibility": AXIsProcessTrusted(), "pasteAllowed": CGPreflightPostEventAccess(),
+                "lastDelivery": lastDelivery?.rawValue ?? "",
+                "inputMonitoring": inputMonitoring, "globalModifiers": globalModifiers,
+                "microphoneAllowed": mic == .authorized, "shortcutWarning": keyWarning,
+                "testingShortcuts": shortcutTest != nil, "shortcutTestResult": shortcutTest ?? "",
             ]
+        case "test-shortcuts":
+            guard !active else { throw VoxError("A dictation is active.") }
+            testShortcuts(Int(options["timeout"] ?? "") ?? 20000)
         case "start": try await startFromCLI(options)
         case "stop": try stop(overrides: options)
         case "toggle":
             if active { try stop(overrides: options) } else { try await startFromCLI(options) }
         case "cancel": cancel()
-        case "reload": try reload()
+        case "reload":
+            try reload()
+            let setting = request.string("setting")
+            if setting == "openai-key" || setting == "gemini-key" { apiKeyChanged(String(setting.dropLast(4))) }
         case "worker": try await AgyWorker.shared.prepare(config.agyModel)
         case "agy":
             guard let data = Data(base64Encoded: request.string("config")) else {

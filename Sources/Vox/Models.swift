@@ -79,10 +79,10 @@ struct Config: Codable, Equatable {
     static let speech = ["apple", "openai", "gemini", "agy", "superwhisper", "custom"]
     static let post = ["none", "apple", "gemini", "agy", "codex"]
     static let languages = ["auto", "en", "sv"]
-    static let holdKeys =
+    static let singleKeys =
         ["none", "rcmd", "ralt", "rctrl", "rshift", "mouse3", "mouse4", "mouse5"] + (13...20).map { "f\($0)" }
     static let labels = [
-        "apple": "Apple · On device", "openai": "OpenAI", "gemini": "Gemini", "agy": "Antigravity CLI",
+        "apple": "Apple · On device", "openai": "OpenAI API", "gemini": "Gemini API", "agy": "Antigravity CLI",
         "codex": "Codex CLI", "superwhisper": "Superwhisper CLI", "custom": "Custom command", "none": "None",
         "en": "English", "sv": "Swedish", "auto": "Auto (EN / SV)", "rcmd": "Right Command", "ralt": "Right Option",
         "rctrl": "Right Control", "rshift": "Right Shift", "mouse3": "Middle mouse", "mouse4": "Mouse 4",
@@ -111,10 +111,27 @@ struct Config: Codable, Equatable {
     var pttKey2 = "none"
     var toggleHotkey = "ctrl+alt+space"
     var openHotkey = "cmd+alt+v"
+    // Missing modes in 1.1.x settings keep the original two holds and toggle.
+    var pttKeyMode: ShortcutMode?
+    var pttKey2Mode: ShortcutMode?
+    var toggleHotkeyMode: ShortcutMode?
     var launchAtStartup = false
     var modes = Mode.defaults
     var vocabularyTerms = ["Omarchy", "Superwhisper", "Antigravity", "Hyprland", "Codex"]
     var replacements = [Rule(from: "super whisper", to: "Superwhisper"), Rule(from: "anti-gravity", to: "Antigravity")]
+
+    var dictationShortcuts: [DictationShortcut] {
+        [
+            .init(key: pttKey, mode: pttKeyMode ?? .hold),
+            .init(key: pttKey2, mode: pttKey2Mode ?? .hold),
+            .init(key: toggleHotkey, mode: toggleHotkeyMode ?? .toggle),
+        ]
+    }
+
+    func validateShortcuts() throws {
+        let keys = (dictationShortcuts.map(\.key) + [openHotkey]).filter { $0 != "none" }
+        guard Set(keys).count == keys.count else { throw VoxError("Choose different shortcuts.".localized) }
+    }
 
     var mode: Mode { modes.first { $0.id == activeModeId } ?? Mode.defaults[0] }
     var combined: Bool { ["gemini", "agy"].contains(transcriptionBackend) && postProcessBackend == "none" }
@@ -190,8 +207,15 @@ struct Config: Codable, Equatable {
         case "notify": notifyOnEvents = try flag()
         case "launch-at-startup": launchAtStartup = try flag()
         case "ptt-key", "ptt-key-2":
-            let keyName = v == "rwin" ? "rcmd" : try option(Self.holdKeys)
+            let keyName = v == "rwin" ? "rcmd" : try option(Self.singleKeys)
             if key == "ptt-key" { pttKey = keyName } else { pttKey2 = keyName }
+        case "ptt-key-mode", "ptt-key-2-mode", "toggle-hotkey-mode":
+            guard let behavior = ShortcutMode(rawValue: v) else { throw invalid }
+            switch key {
+            case "ptt-key-mode": pttKeyMode = behavior
+            case "ptt-key-2-mode": pttKey2Mode = behavior
+            default: toggleHotkeyMode = behavior
+            }
         case "toggle-hotkey", "open-hotkey":
             if v == "none" {
                 if key == "toggle-hotkey" { toggleHotkey = v } else { openHotkey = v }

@@ -53,6 +53,8 @@ struct Preferences: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             session.permissions()
         }
+        .onChange(of: session.config.toggleHotkey) { _, value in toggle = value }
+        .onChange(of: session.config.openHotkey) { _, value in open = value }
         .task { await refresh() }
     }
     func refresh() async {
@@ -137,7 +139,96 @@ struct Preferences: View {
             }
         }
     }
+    private func modePicker(_ mode: Binding<ShortcutMode?>, fallback: ShortcutMode, label: LocalizedStringKey)
+        -> some View
+    {
+        Picker(label, selection: Binding(get: { mode.wrappedValue ?? fallback }, set: { mode.wrappedValue = $0 })) {
+            Text("Hold").tag(ShortcutMode.hold)
+            Text("Toggle").tag(ShortcutMode.toggle)
+        }
+        .labelsHidden().pickerStyle(.segmented).frame(width: 158)
+    }
+
+    private func singleKey(
+        _ title: LocalizedStringKey, key: WritableKeyPath<Config, String>, mode: Binding<ShortcutMode?>
+    ) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 12) {
+                ValuePicker(
+                    title, values: Config.singleKeys,
+                    selection: Binding(
+                        get: { session.config[keyPath: key] },
+                        set: { value in
+                            var c = session.config
+                            c[keyPath: key] = value
+                            do {
+                                try c.validateShortcuts()
+                                session.config = c
+                            } catch { session.report(error.localizedDescription, error: true) }
+                        }
+                    )
+                ).labelsHidden().frame(maxWidth: 170)
+                modePicker(mode, fallback: .hold, label: title).disabled(session.config[keyPath: key] == "none")
+            }
+        }
+    }
+
+    private func applyKeys() {
+        do {
+            var c = session.config
+            try c.set("toggle-hotkey", toggle)
+            try c.set("open-hotkey", open)
+            try c.validateShortcuts()
+            session.config = c
+            toggle = session.config.toggleHotkey
+            open = session.config.openHotkey
+        } catch { session.report(error.localizedDescription, error: true) }
+    }
+
     @ViewBuilder var shortcuts: some View {
+        Section("Global shortcuts") {
+            singleKey("Shortcut 1", key: \.pttKey, mode: $session.config.pttKeyMode)
+            singleKey("Shortcut 2", key: \.pttKey2, mode: $session.config.pttKey2Mode)
+            LabeledContent("Key combination") {
+                HStack(spacing: 12) {
+                    TextField("Key combination", text: $toggle).labelsHidden().multilineTextAlignment(.trailing)
+                        .onSubmit(applyKeys)
+                    modePicker($session.config.toggleHotkeyMode, fallback: .toggle, label: "Key combination")
+                        .disabled(session.config.toggleHotkey == "none")
+                }
+            }
+            TextField("Show Vox", text: $open).onSubmit(applyKeys)
+            HStack {
+                Text("Use ctrl, alt, shift or cmd with a key. Enter none to disable.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Apply shortcuts", action: applyKeys)
+                    .disabled(toggle == session.config.toggleHotkey && open == session.config.openHotkey)
+            }
+            if session.config.dictationShortcuts.contains(where: { $0.isModifier && $0.mode == .toggle }) {
+                Text("Tap a modifier on its own to toggle recording.").foregroundStyle(.secondary)
+            }
+            if !session.keyWarning.isEmpty {
+                HStack {
+                    Text(session.keyWarning).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if !session.inputMonitoring && session.config.dictationShortcuts.contains(where: \.isModifier) {
+                        Button("Allow Input Monitoring", action: session.requestInputMonitoring)
+                    }
+                }
+            }
+            HStack {
+                if let result = session.shortcutTest {
+                    Text(result.isEmpty ? "Try a shortcut in any app.".localized : result).fontWeight(.medium)
+                        .foregroundStyle(Color.iris)
+                    Spacer()
+                    Button("End test") { session.testShortcuts(0) }
+                } else {
+                    Text("Test for 20 seconds without using the microphone.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Test shortcuts") { session.testShortcuts() }.disabled(session.active)
+                }
+            }
+        }
         Section("Delivery") {
             Toggle("Auto-paste into the active app", isOn: $session.config.autoPaste)
             Toggle("Show notifications when the border is off", isOn: $session.config.notifyOnEvents)
@@ -154,39 +245,26 @@ struct Preferences: View {
             if SMAppService.mainApp.status == .requiresApproval {
                 Button("Open Login Items", action: SMAppService.openSystemSettingsLoginItems)
             }
-            HStack {
-                Label("Accessibility", systemImage: "accessibility")
-                Spacer()
-                if session.trusted {
-                    Text("Allowed").foregroundStyle(.secondary)
-                } else {
-                    Button("Open System Settings") { session.privacy("Accessibility") }
-                }
-            }
-            Text(
-                "Enable Accessibility for global hold keys and automatic paste. Otherwise, use the toggle shortcut and paste with ⌘V."
-            ).foregroundStyle(.secondary)
-        }
-        Section("Global shortcuts") {
-            ValuePicker("Hold to talk", values: Config.holdKeys, selection: $session.config.pttKey)
-            ValuePicker("Second hold key", values: Config.holdKeys, selection: $session.config.pttKey2)
-            TextField("Toggle recording", text: $toggle)
-            TextField("Show Vox", text: $open)
-            Text("Combine ctrl, alt, shift or cmd with a key, such as ctrl+alt+space. Use none to disable.")
-                .foregroundStyle(.secondary)
-            if !session.keyWarning.isEmpty { Text(session.keyWarning).foregroundStyle(.orange) }
-            Button("Apply shortcuts") {
-                do {
-                    var c = session.config
-                    try c.set("toggle-hotkey", toggle)
-                    try c.set("open-hotkey", open)
-                    guard c.toggleHotkey != c.openHotkey || c.openHotkey == "none" else {
-                        throw VoxError("Choose different shortcuts.")
+            if session.config.autoPaste {
+                HStack {
+                    Label("Auto-paste permission", systemImage: "doc.on.clipboard")
+                    Spacer()
+                    if session.pasteAllowed {
+                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                    } else {
+                        Button("Allow auto-paste", action: session.requestPasteAccess)
                     }
-                    session.config = c
-                    toggle = c.toggleHotkey
-                    open = c.openHotkey
-                } catch { session.report(error.localizedDescription, error: true) }
+                }
+                if !session.pasteAllowed {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if #available(macOS 27, *) {
+                            Text("Enable Vox in Privacy & Security → Device Control and Data Access.")
+                        } else {
+                            Text("Enable Vox in Privacy & Security → Accessibility.")
+                        }
+                        Text("If Vox is already on, remove it from this list and add Vox from Applications again.")
+                    }.foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -237,8 +315,16 @@ struct APISettings: View {
     @Binding var model: String
     @State private var token = ""
     @State private var saved = false
-    @State private var probing = false
-    @State private var models = [String]()
+    @State private var job: Task<Void, Never>?
+    @State private var pending: ModelProbe?
+    @State private var progress = 0
+    @State private var total = 0
+
+    private var scope: ModelProbe.Scope { .init(provider, config: session.config) }
+    private var report: ModelProbe.Report? {
+        guard token.isEmpty, let result = session.modelReports[provider], result.scope == scope else { return nil }
+        return result
+    }
     var body: some View {
         Section(Config.labels[provider] ?? provider) {
             if Keys.environment(provider) != nil {
@@ -252,29 +338,138 @@ struct APISettings: View {
             }
             if provider == "openai" {
                 TextField("Transcription URL", text: $session.config.openaiBaseUrl)
-                Text("This endpoint receives the OpenAI key and audio.").foregroundStyle(.secondary)
+                Text("This endpoint receives the OpenAI API key and audio.").foregroundStyle(.secondary)
             }
             HStack {
                 TextField("Model", text: $model)
-                if !models.isEmpty {
-                    Menu("Models") { ForEach(models, id: \.self) { m in Button(m) { model = m } } }.fixedSize()
+                if let report, !report.models.isEmpty {
+                    Menu("Models") {
+                        ForEach(report.models, id: \.self) { name in
+                            Button {
+                                model = name
+                            } label: {
+                                if name == model {
+                                    Label(name, systemImage: "checkmark")
+                                } else {
+                                    Text(verbatim: name)
+                                }
+                            }
+                        }
+                    }.fixedSize()
                 }
-                Button(probing ? "Probing…" : "Probe") {
-                    probing = true
-                    Task {
-                        do {
-                            models = try await WebService(config: session.config).probe(provider)
-                            session.report("Found \(models.count) models")
-                        } catch { session.report(error.localizedDescription, error: true) }
-                        probing = false
+                if job != nil {
+                    if total == 0 {
+                        Text("Probing…").foregroundStyle(.secondary)
+                    } else {
+                        Text("\(progress) / \(total)").monospacedDigit()
                     }
-                }.disabled(probing || !token.isEmpty)
+                    Button("Cancel", action: cancel)
+                } else if pending == nil {
+                    Button("Probe", action: discover).disabled(!token.isEmpty || !saved)
+                }
             }
-        }.onAppear { saved = Keys.configured(provider) }
+            if let plan = pending {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(
+                        String(
+                            format: "Up to %d API requests. Provider charges may apply.".localized, plan.requestLimit))
+                    Group {
+                        if plan.scope.audio {
+                            Text("Each model must transcribe a synthetic recording of “Blue river seven”.")
+                        }
+                        if plan.scope.text {
+                            Text("Each model must return the expected words from a text prompt.")
+                        }
+                        Text("Vox does not use your microphone or history for these tests.")
+                    }.foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Test models") { verify(plan) }
+                        Button("Cancel", action: cancel)
+                    }
+                }
+            }
+            if let report {
+                if report.tested == 0 {
+                    Text("No compatible candidates found at this endpoint.").foregroundStyle(.secondary)
+                } else {
+                    Text(String(format: "Verified %d of %d models".localized, report.models.count, report.tested))
+                        .foregroundStyle(.secondary)
+                    if report.unavailable > 0 {
+                        Text("Some checks were unavailable. Check your connection, API access and quota, then retry.")
+                            .foregroundStyle(.orange)
+                    }
+                    if !model.trimmed.isEmpty && !report.models.contains(model.trimmed) {
+                        Text("The entered model is unverified. Your setting has been kept.").foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+        .onAppear { saved = Keys.configured(provider) }
+        .onDisappear(perform: cancel)
+        .onChange(of: scope) { cancel() }
+        .onChange(of: token) { cancel() }
+        .onChange(of: session.keyRevision[provider]) {
+            cancel()
+            saved = Keys.configured(provider)
+        }
     }
+
+    private func cancel() {
+        job?.cancel()
+        job = nil
+        pending = nil
+    }
+
+    private func discover() {
+        cancel()
+        total = 0
+        session.modelReports[provider] = nil
+        let service = WebService(config: session.config)
+        job = Task { @MainActor in
+            do {
+                let plan = try await ModelProbe.discover(provider, using: service)
+                guard !Task.isCancelled else { return }
+                if plan.candidates.isEmpty {
+                    session.modelReports[provider] = .init(scope: plan.scope, models: [], tested: 0, unavailable: 0)
+                } else {
+                    pending = plan
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                session.report(error.localizedDescription, error: true)
+            }
+            job = nil
+        }
+    }
+
+    private func verify(_ plan: ModelProbe) {
+        guard plan.scope == scope else {
+            cancel()
+            return
+        }
+        pending = nil
+        progress = 0
+        total = plan.candidates.count
+        let service = WebService(config: session.config)
+        job = Task { @MainActor in
+            do {
+                let result = try await plan.verify(using: service) { value in
+                    if !Task.isCancelled { progress = value }
+                }
+                guard !Task.isCancelled else { return }
+                session.modelReports[provider] = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                session.report(error.localizedDescription, error: true)
+            }
+            job = nil
+        }
+    }
+
     func save(_ value: String) {
         do {
             try Keys.save(provider, value)
+            session.apiKeyChanged(provider)
             token = ""
             saved = Keys.configured(provider)
         } catch { session.report(error.localizedDescription, error: true) }

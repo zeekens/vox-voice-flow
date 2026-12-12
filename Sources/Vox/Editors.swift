@@ -40,7 +40,7 @@ struct ModesView: View {
                 TextEditor(text: $draft.prompt).font(.body).scrollContentBackground(.hidden).padding(9).surface(9)
                 if session.config.postProcessBackend == "none" && !session.config.combined {
                     Text(
-                        "To apply mode instructions, choose a post-processor in Settings or use Gemini or Antigravity for speech recognition."
+                        "To apply mode instructions, choose a post-processor in Settings or use Gemini API or Antigravity CLI for speech recognition."
                     ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {

@@ -46,11 +46,20 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 struct WebService {
+    struct HTTPFailure: LocalizedError {
+        let provider: String
+        let status: Int
+        var errorDescription: String? {
+            "\(provider) request failed (HTTP \(status)). Check the endpoint, model, key and quota."
+        }
+    }
+
     static let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     static let gemini = "https://generativelanguage.googleapis.com/v1beta/models"
     var config: Config
     var session = Self.session
     var key: (String) -> String? = Keys.read
+    var timeout: TimeInterval = 60
 
     static func endpoint(_ path: String, models: Bool = false) throws -> URL {
         guard var parts = URLComponents(string: path.trimmed), let host = parts.host, !host.isEmpty,
@@ -77,9 +86,9 @@ struct WebService {
         async throws -> JSON
     {
         guard let token = key(provider), !token.isEmpty else {
-            throw VoxError("Add a \(Config.labels[provider] ?? provider) API key in Settings.")
+            throw VoxError("Add an API key in Settings → \(Config.labels[provider] ?? provider).")
         }
-        var req = URLRequest(url: url, timeoutInterval: 60)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         if provider == "gemini" {
             req.setValue(token, forHTTPHeaderField: "x-goog-api-key")
         } else {
@@ -94,7 +103,7 @@ struct WebService {
         let (data, reply) = try await session.data(for: req)
         guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (reply as? HTTPURLResponse)?.statusCode ?? 0
-            throw VoxError("\(provider) request failed (HTTP \(code)). Check the endpoint, model, key and quota.")
+            throw HTTPFailure(provider: provider, status: code)
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? JSON else {
             throw VoxError("Unexpected \(provider) response.")
@@ -102,44 +111,29 @@ struct WebService {
         return json
     }
 
-    static func models(_ json: JSON, provider: String) -> [String] {
-        let google = provider == "gemini"
-        let candidates = json.objects(google ? "models" : "data").compactMap { item -> String? in
-            var id = item.string(google ? "name" : "id")
-            if id.hasPrefix("models/") { id.removeFirst(7) }
-            let name = id.lowercased()
-            guard !name.isEmpty,
-                ![
-                    "realtime", "live", "tts", "audio-preview", "gpt-audio", "embedding", "imagen", "veo",
-                    "image-generation",
-                ].contains(where: name.contains)
-            else { return nil }
-            if google {
-                guard name.hasPrefix("gemini") else { return nil }
-                if let methods = item["supportedGenerationMethods"] as? [String], !methods.contains("generateContent") {
-                    return nil
+    func catalog(_ provider: String) async throws -> JSON {
+        switch provider {
+        case "openai":
+            return try await request(provider, url: Self.endpoint(config.openaiBaseUrl, models: true))
+        case "gemini":
+            let base = try Self.endpoint(Self.gemini).appending(queryItems: [.init(name: "pageSize", value: "1000")])
+            var items = [JSON]()
+            var pages = Set<String>()
+            var url = base
+            while true {
+                let page = try await request(provider, url: url)
+                items += page.objects("models")
+                let token = page.string("nextPageToken")
+                guard !token.isEmpty else { return ["models": items] }
+                guard pages.insert(token).inserted, pages.count < 20 else {
+                    throw VoxError("Unexpected Gemini pagination.")
                 }
+                url = base.appending(queryItems: [.init(name: "pageToken", value: token)])
             }
-            return id
+        default: throw VoxError("Choose openai or gemini.")
         }
-        func priority(_ name: String) -> Int {
-            let s = name.lowercased()
-            if google { return s.contains("flash-lite") ? 1 : s.contains("flash") ? 0 : s.contains("pro") ? 2 : 3 }
-            let known = [
-                "gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1",
-                "gpt-4o-transcribe-diarize",
-            ]
-            return known.firstIndex(of: s)
-                ?? (["transcribe", "whisper", "stt", "asr"].contains(where: s.contains) ? 5 : 10)
-        }
-        let voice = candidates.filter { priority($0) < 10 }
-        return Set(voice.isEmpty ? candidates : voice).sorted { (priority($0), $0) < (priority($1), $1) }
     }
-    func probe(_ provider: String) async throws -> [String] {
-        let path = provider == "gemini" ? Self.gemini : config.openaiBaseUrl
-        let json = try await request(provider, url: Self.endpoint(path, models: true))
-        return Self.models(json, provider: provider)
-    }
+
     static func mime(_ file: URL) -> String {
         switch file.pathExtension.lowercased() {
         case "wav": "audio/wav"
