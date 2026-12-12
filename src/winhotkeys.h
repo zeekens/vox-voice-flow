@@ -49,6 +49,7 @@ private:
     void updateHooks();
     void registerGlobalHotkeys();
     bool handlePttEvent(unsigned int vk, bool isDown, bool isUp);
+    bool handleToggleMouseEvent(unsigned int vk, bool isDown, bool isUp);
     void createMessageWindow();
     void destroyMessageWindow();
 
@@ -58,8 +59,10 @@ private:
     void *m_hwnd = nullptr;
     unsigned int m_pttVk = 0;
     unsigned int m_pttVk2 = 0;
+    unsigned int m_toggleMouseVk = 0;
     bool m_pttDown = false;
     bool m_pttDown2 = false;
+    bool m_toggleMouseDown = false;
 #endif
     QString m_pttKey = QStringLiteral("rwin");
     QString m_pttKey2 = QStringLiteral("none");

@@ -165,6 +165,7 @@ void WinHotkeys::uninstall() {
     destroyMessageWindow();
     m_pttDown = false;
     m_pttDown2 = false;
+    m_toggleMouseDown = false;
     if (s_instance == this)
         s_instance = nullptr;
 #endif
@@ -184,19 +185,25 @@ void WinHotkeys::setHotkeys(const QString &primaryKey, const QString &secondaryK
     const QString norm2 = secondaryKey.trimmed().toLower();
     m_pttKey = norm1.isEmpty() ? QStringLiteral("rwin") : norm1;
     m_pttKey2 = norm2.isEmpty() ? QStringLiteral("none") : norm2;
-    const QString nextToggle = Store::normalizeHotkeyCombo(toggleHotkey, QStringLiteral("ctrl+alt+space"));
+    const QString nextToggle = Store::normalizeHotkeyCombo(toggleHotkey, QStringLiteral("ctrl+alt+space"), true);
     const QString nextOpen = Store::normalizeHotkeyCombo(openHotkey, QStringLiteral("win+alt+v"));
     const bool globalChanged = (nextToggle != m_toggleHotkey || nextOpen != m_openHotkey);
     m_toggleHotkey = nextToggle;
     m_openHotkey = nextOpen;
 #ifdef Q_OS_WIN
+    const unsigned int prevPttVk = m_pttVk;
+    const unsigned int prevPttVk2 = m_pttVk2;
+    const unsigned int prevToggleMouseVk = m_toggleMouseVk;
     m_pttVk = virtualKeyForName(m_pttKey);
     m_pttVk2 = virtualKeyForName(m_pttKey2);
+    m_toggleMouseVk = isMouseButtonKey(m_toggleHotkey) ? virtualKeyForName(m_toggleHotkey) : 0;
     m_pttDown = false;
     m_pttDown2 = false;
+    m_toggleMouseDown = false;
+    const bool pttOrMouseChanged = (prevPttVk != m_pttVk || prevPttVk2 != m_pttVk2 || prevToggleMouseVk != m_toggleMouseVk);
     if (s_instance == this) {
         updateHooks();
-        if (m_hwnd && globalChanged)
+        if (m_hwnd && (globalChanged || pttOrMouseChanged))
             registerGlobalHotkeys();
     }
 #else
@@ -208,7 +215,7 @@ void WinHotkeys::setHotkeys(const QString &primaryKey, const QString &secondaryK
 void WinHotkeys::updateHooks() {
     const bool needKeyboardHook = (m_pttVk != 0 && !isMouseVk(m_pttVk))
                                   || (m_pttVk2 != 0 && !isMouseVk(m_pttVk2));
-    const bool needMouseHook = isMouseVk(m_pttVk) || isMouseVk(m_pttVk2);
+    const bool needMouseHook = isMouseVk(m_pttVk) || isMouseVk(m_pttVk2) || isMouseVk(m_toggleMouseVk);
 
     if (needKeyboardHook && !m_hook) {
         m_hook = SetWindowsHookExW(
@@ -262,6 +269,25 @@ bool WinHotkeys::handlePttEvent(unsigned int vk, bool isDown, bool isUp) {
     }
     return false;
 }
+
+bool WinHotkeys::handleToggleMouseEvent(unsigned int vk, bool isDown, bool isUp) {
+    if (m_toggleMouseVk == 0 || vk != m_toggleMouseVk)
+        return false;
+
+    if (isDown) {
+        if (!m_toggleMouseDown) {
+            m_toggleMouseDown = true;
+            QMetaObject::invokeMethod(this, &WinHotkeys::toggleRequested, Qt::QueuedConnection);
+        }
+        return true;
+    }
+    if (isUp) {
+        m_toggleMouseDown = false;
+        return true;
+    }
+    return false;
+}
+
 void WinHotkeys::createMessageWindow() {
     if (m_hwnd)
         return;
@@ -302,7 +328,14 @@ void WinHotkeys::registerGlobalHotkeys() {
                           .arg(Store::formatHotkeyDisplay(norm, true));
         }
     };
-    tryReg(kHotkeyToggleId, m_toggleHotkey);
+    if (isMouseButtonKey(m_toggleHotkey)) {
+        if (m_toggleMouseVk != 0 && (m_toggleMouseVk == m_pttVk || m_toggleMouseVk == m_pttVk2)) {
+            errors << QStringLiteral("%1 is already assigned to Push-to-talk; choose a different button.")
+                          .arg(Store::formatHotkeyDisplay(m_toggleHotkey, true));
+        }
+    } else {
+        tryReg(kHotkeyToggleId, m_toggleHotkey);
+    }
     tryReg(kHotkeyOpenId, m_openHotkey);
 
     const QString nextErr = errors.join(QLatin1Char(' '));
@@ -375,7 +408,7 @@ LRESULT CALLBACK WinHotkeys::lowLevelMouseProc(int nCode, unsigned long long wPa
                 isDown = (wParam == WM_XBUTTONDOWN);
                 isUp = (wParam == WM_XBUTTONUP);
             }
-            if (vk != 0 && self->handlePttEvent(vk, isDown, isUp))
+            if (vk != 0 && (self->handlePttEvent(vk, isDown, isUp) || self->handleToggleMouseEvent(vk, isDown, isUp)))
                 return 1; // Swallow button events so browser Back/Forward or Middle-click does not trigger.
         }
     }

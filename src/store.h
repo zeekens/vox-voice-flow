@@ -126,7 +126,7 @@ public:
     static QString applyReplacements(const QString &text, const QList<ReplacementRule> &rules);
     static QString slugifyModeId(const QString &name);
     static const QStringList &allowedPttKeys();
-    static QString normalizeHotkeyCombo(const QString &combo, const QString &fallback);
+    static QString normalizeHotkeyCombo(const QString &combo, const QString &fallback, bool allowMouse = false);
     static QString formatHotkeyDisplay(const QString &combo, bool windowsStyle = true);
 
 private:

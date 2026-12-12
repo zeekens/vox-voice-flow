@@ -596,7 +596,7 @@ int runCli(int argc, char *argv[]) {
             }
             updated.pttKey2 = normalized;
         } else if (key == QLatin1String("toggle-hotkey")) {
-            const QString normalized = Store::normalizeHotkeyCombo(val, QString());
+            const QString normalized = Store::normalizeHotkeyCombo(val, QString(), true);
             if (normalized.isEmpty()) {
                 QTextStream(stderr) << "Invalid toggle-hotkey: " << val << "\n";
                 return 1;

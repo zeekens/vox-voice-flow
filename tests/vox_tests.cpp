@@ -1871,8 +1871,17 @@ private slots:
         QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("Super+Shift+D"), QString()), QStringLiteral("win+shift+d"));
         QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("disabled"), QString()), QStringLiteral("none"));
         QVERIFY(Store::normalizeHotkeyCombo(QStringLiteral("a"), QString()).isEmpty());
+        QCOMPARE(Store::normalizeHotkeyCombo(QStringLiteral("mouse4"), QString(), true), QStringLiteral("mouse4"));
+        QVERIFY(Store::normalizeHotkeyCombo(QStringLiteral("mouse5"), QString(), false).isEmpty());
         QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("ctrl+alt+space"), true), QStringLiteral("Ctrl+Alt+Space"));
         QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("win+alt+v"), false), QStringLiteral("Super+Alt+V"));
+        QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("mouse4"), true), QStringLiteral("Mouse 4 (Back)"));
+        QCOMPARE(Store::formatHotkeyDisplay(QStringLiteral("mouse3"), false), QStringLiteral("Mouse 3 (Middle)"));
+
+        cfg.toggleHotkey = QStringLiteral("mouse4");
+        QVERIFY(store.saveConfig(cfg));
+        const AppConfig reloadedMouse = store.loadConfig();
+        QCOMPARE(reloadedMouse.toggleHotkey, QStringLiteral("mouse4"));
     }
 
 #ifdef Q_OS_WIN

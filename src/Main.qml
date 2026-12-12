@@ -79,6 +79,9 @@ ApplicationWindow {
         { value: "ctrl+alt+d", label: "Ctrl+Alt+D" },
         { value: "win+alt+space", label: "Win+Alt+Space" },
         { value: "win+shift+d", label: "Win+Shift+D" },
+        { value: "mouse4", label: qsTr("Mouse 4 (Back)") },
+        { value: "mouse5", label: qsTr("Mouse 5 (Forward)") },
+        { value: "mouse3", label: qsTr("Mouse 3 (Middle)") },
         { value: "none", label: qsTr("Disabled") }
     ]
     readonly property var openHotkeyModel: [

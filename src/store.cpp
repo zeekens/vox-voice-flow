@@ -183,12 +183,16 @@ const QStringList &Store::allowedPttKeys() {
     return keys;
 }
 
-QString Store::normalizeHotkeyCombo(const QString &combo, const QString &fallback) {
+QString Store::normalizeHotkeyCombo(const QString &combo, const QString &fallback, bool allowMouse) {
     const QString raw = combo.trimmed().toLower();
     if (raw.isEmpty())
         return fallback;
     if (raw == QLatin1String("none") || raw == QLatin1String("disabled"))
         return QStringLiteral("none");
+    if (allowMouse
+        && (raw == QLatin1String("mouse3") || raw == QLatin1String("mouse4") || raw == QLatin1String("mouse5"))) {
+        return raw;
+    }
 
     const QStringList parts = raw.split(QLatin1Char('+'), Qt::SkipEmptyParts);
     bool hasCtrl = false;
@@ -247,9 +251,15 @@ QString Store::normalizeHotkeyCombo(const QString &combo, const QString &fallbac
 }
 
 QString Store::formatHotkeyDisplay(const QString &combo, bool windowsStyle) {
-    const QString norm = normalizeHotkeyCombo(combo, QString());
+    const QString norm = normalizeHotkeyCombo(combo, QString(), true);
     if (norm.isEmpty() || norm == QLatin1String("none"))
         return QStringLiteral("Disabled");
+    if (norm == QLatin1String("mouse3"))
+        return QStringLiteral("Mouse 3 (Middle)");
+    if (norm == QLatin1String("mouse4"))
+        return QStringLiteral("Mouse 4 (Back)");
+    if (norm == QLatin1String("mouse5"))
+        return QStringLiteral("Mouse 5 (Forward)");
 
     QStringList out;
     for (const QString &part : norm.split(QLatin1Char('+'), Qt::SkipEmptyParts)) {
@@ -428,7 +438,8 @@ AppConfig Store::loadConfig() const {
     if (obj.contains(QStringLiteral("toggleHotkey"))) {
         config.toggleHotkey = normalizeHotkeyCombo(
             obj.value(QStringLiteral("toggleHotkey")).toString(config.toggleHotkey),
-            QStringLiteral("ctrl+alt+space"));
+            QStringLiteral("ctrl+alt+space"),
+            true);
     }
     if (obj.contains(QStringLiteral("openHotkey"))) {
         config.openHotkey = normalizeHotkeyCombo(

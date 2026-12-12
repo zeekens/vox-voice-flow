@@ -1272,7 +1272,7 @@ void Backend::setPttKey2(const QString &key) {
 }
 
 void Backend::setToggleHotkey(const QString &combo) {
-    const QString normalized = Store::normalizeHotkeyCombo(combo, QString());
+    const QString normalized = Store::normalizeHotkeyCombo(combo, QString(), true);
     if (normalized.isEmpty() || m_config.toggleHotkey == normalized)
         return;
     m_config.toggleHotkey = normalized;
