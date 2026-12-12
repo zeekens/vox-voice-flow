@@ -112,6 +112,16 @@ void GlowController::setGlowIntensity(double intensity) {
     emit glowIntensityChanged();
 }
 
+void GlowController::setGlowMargins(int top, int bottom) {
+    top = qBound(0, top, AppConfig::maxGlowMargin);
+    bottom = qBound(0, bottom, AppConfig::maxGlowMargin);
+    if (m_topMargin == top && m_bottomMargin == bottom)
+        return;
+    m_topMargin = top;
+    m_bottomMargin = bottom;
+    emit glowMarginsChanged();
+}
+
 void GlowController::setGlowInset(double inset) {
     const double clamped = qBound(0.0, inset, 40.0);
     if (qFuzzyCompare(1.0 + m_glowInset, 1.0 + clamped))
@@ -186,6 +196,8 @@ int runGlowOverlay(int argc, char *argv[]) {
     QString message;
     double glowIntensity = config.glowIntensity;
     double glowInset = config.glowInset;
+    int topMargin = config.glowTopMargin;
+    int bottomMargin = config.glowBottomMargin;
     double glowCornerRadius = config.glowCornerRadius;
     double glowBorderScale = config.glowBorderScale;
     double glowOrbitSpeed = config.glowOrbitSpeed;
@@ -207,6 +219,10 @@ int runGlowOverlay(int argc, char *argv[]) {
             glowIntensity = qBound(0.10, args[++i].toDouble(), 1.00);
         else if (args[i] == QLatin1String("--inset") && i + 1 < args.size())
             glowInset = qBound(0.0, args[++i].toDouble(), 40.0);
+        else if (args[i] == QLatin1String("--top-margin") && i + 1 < args.size())
+            topMargin = args[++i].toInt();
+        else if (args[i] == QLatin1String("--bottom-margin") && i + 1 < args.size())
+            bottomMargin = args[++i].toInt();
         else if (args[i] == QLatin1String("--corner") && i + 1 < args.size())
             glowCornerRadius = qBound(0.0, args[++i].toDouble(), 120.0);
         else if (args[i] == QLatin1String("--border-scale") && i + 1 < args.size())
@@ -245,6 +261,8 @@ int runGlowOverlay(int argc, char *argv[]) {
                 req.insert(QStringLiteral("mode"), modeName);
             req.insert(QStringLiteral("intensity"), glowIntensity);
             req.insert(QStringLiteral("inset"), glowInset);
+            req.insert(QStringLiteral("topMargin"), topMargin);
+            req.insert(QStringLiteral("bottomMargin"), bottomMargin);
             req.insert(QStringLiteral("cornerRadius"), glowCornerRadius);
             req.insert(QStringLiteral("borderScale"), glowBorderScale);
             req.insert(QStringLiteral("orbitSpeed"), glowOrbitSpeed);
@@ -285,6 +303,7 @@ int runGlowOverlay(int argc, char *argv[]) {
 
     GlowController controller(initialPhase, modeName, message, glowIntensity, glowInset, glowCornerRadius,
                               glowBorderScale, glowOrbitSpeed, glowFadeMs);
+    controller.setGlowMargins(topMargin, bottomMargin);
     controller.setPreview(previewMode || screenshotMode);
 
 #ifndef Q_OS_WIN
@@ -575,6 +594,9 @@ int runGlowOverlay(int argc, char *argv[]) {
                                     controller.setVoiceLevel(obj.value(QStringLiteral("level")).toDouble());
                                     continue;
                                 }
+                                controller.setGlowMargins(
+                                    obj.value(QStringLiteral("topMargin")).toInt(controller.glowTopMargin()),
+                                    obj.value(QStringLiteral("bottomMargin")).toInt(controller.glowBottomMargin()));
                                 applyStateUpdate(
                                     obj.value(QStringLiteral("phase")).toString().trimmed(),
                                     obj.value(QStringLiteral("mode")).toString().trimmed(),

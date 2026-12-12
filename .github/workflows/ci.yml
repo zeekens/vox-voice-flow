@@ -76,4 +76,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vox-windows-x64
-          path: dist/vox-0.1.0-windows-x64.zip
+          path: dist/vox-0.2.0-windows-x64.zip

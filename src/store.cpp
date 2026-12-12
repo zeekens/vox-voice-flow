@@ -405,6 +405,8 @@ AppConfig Store::loadConfig() const {
         config.glowIntensity = qBound(0.10, obj.value(QStringLiteral("glowIntensity")).toDouble(0.75), 1.00);
     if (obj.contains(QStringLiteral("glowInset")))
         config.glowInset = qBound(0.0, obj.value(QStringLiteral("glowInset")).toDouble(12.0), 40.0);
+    config.glowTopMargin = qBound(0, obj.value(QStringLiteral("glowTopMargin")).toInt(), AppConfig::maxGlowMargin);
+    config.glowBottomMargin = qBound(0, obj.value(QStringLiteral("glowBottomMargin")).toInt(), AppConfig::maxGlowMargin);
     if (obj.contains(QStringLiteral("glowCornerRadius")))
         config.glowCornerRadius = qBound(0.0, obj.value(QStringLiteral("glowCornerRadius")).toDouble(42.0), 120.0);
     if (obj.contains(QStringLiteral("glowBorderScale")))
@@ -504,6 +506,8 @@ bool Store::saveConfig(const AppConfig &config, QString *error) const {
     obj.insert(QStringLiteral("borderGlow"), config.borderGlow);
     obj.insert(QStringLiteral("glowIntensity"), qBound(0.10, config.glowIntensity, 1.00));
     obj.insert(QStringLiteral("glowInset"), qBound(0.0, config.glowInset, 40.0));
+    obj.insert(QStringLiteral("glowTopMargin"), qBound(0, config.glowTopMargin, AppConfig::maxGlowMargin));
+    obj.insert(QStringLiteral("glowBottomMargin"), qBound(0, config.glowBottomMargin, AppConfig::maxGlowMargin));
     obj.insert(QStringLiteral("glowCornerRadius"), qBound(0.0, config.glowCornerRadius, 120.0));
     obj.insert(QStringLiteral("glowBorderScale"), qBound(0.30, config.glowBorderScale, 1.30));
     obj.insert(QStringLiteral("glowOrbitSpeed"), qBound(0.05, config.glowOrbitSpeed, 1.50));

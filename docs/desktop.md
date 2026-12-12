@@ -6,7 +6,7 @@
 
 Vox runs on Windows 10 and 11 (x64). The portable package includes Qt. It uses Windows audio capture, a Direct3D 11 recording overlay and the system clipboard.
 
-1. Download the [Windows ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/windows-v0.1.0/vox-0.1.0-windows-x64.zip) for Windows 10 or 11 (x64). The [release page](https://github.com/zeekens/vox-voice-clean/releases/tag/windows-v0.1.0) includes a SHA-256 checksum.
+1. Download the [Windows ZIP](https://github.com/zeekens/vox-voice-clean/releases/download/windows-v0.2.0/vox-0.2.0-windows-x64.zip) for Windows 10 or 11 (x64). The [release page](https://github.com/zeekens/vox-voice-clean/releases/tag/windows-v0.2.0) includes a SHA-256 checksum.
 2. Extract the entire ZIP and run `vox.exe`. Keep the bundled libraries and folders beside it. This portable build is unsigned.
 3. [Choose a speech provider](#speech-and-formatting) and allow microphone access. Focus a text field. Hold **Right Win** while speaking, or press **Ctrl+Alt+Space** once to start and again to finish. **Win+Alt+V** opens Vox.
 
@@ -41,6 +41,12 @@ cmake --install build --prefix "$HOME/.local"
 `./bin/test` builds Vox before running the tests. Use `./bin/build` for a build alone. Add `~/.local/bin` to your PATH so your desktop can find `vox`.
 
 After [choosing a provider](#speech-and-formatting), bind `vox toggle` in your desktop’s shortcut settings. For push-to-talk, bind `vox start` to key down and `vox stop` to release. These commands also work without the window open. Check existing Omarchy bindings before assigning new ones.
+
+## Lightning position
+
+In Vox 0.2.0 and later, open **Settings → Customize glow** and switch on **Preview glow**. Increase **Bottom margin** to leave the taskbar clear. If the taskbar or desktop panel sits at the top, increase **Top margin** instead. The lightning and status badge stay inside the remaining area.
+
+Both margins default to zero and accept 0–240 logical pixels. **Edge inset** adjusts the border within that area. The CLI equivalents are `vox set glow-top-margin 32` and `vox set glow-bottom-margin 48`.
 
 ## Speech and formatting
 

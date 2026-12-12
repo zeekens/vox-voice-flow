@@ -706,6 +706,21 @@ void Backend::setGlowInset(double inset) {
     emit configChanged();
 }
 
+void Backend::setGlowMargins(int top, int bottom) {
+    top = qBound(0, top, AppConfig::maxGlowMargin);
+    bottom = qBound(0, bottom, AppConfig::maxGlowMargin);
+    if (m_config.glowTopMargin == top && m_config.glowBottomMargin == bottom)
+        return;
+    m_config.glowTopMargin = top;
+    m_config.glowBottomMargin = bottom;
+    persistConfig();
+    if (m_glowPreviewActive && isVoxGuiExecutable()) {
+        Pipeline::setGlowState(m_store, m_config, QCoreApplication::applicationFilePath(),
+                               m_glowPreviewPhase, activeModeName(), {}, 0, true);
+    }
+    emit configChanged();
+}
+
 void Backend::setGlowCornerRadius(double radius) {
     const double clamped = qBound(0.0, radius, 120.0);
     if (qFuzzyCompare(1.0 + m_config.glowCornerRadius, 1.0 + clamped))
@@ -762,6 +777,8 @@ void Backend::resetGlowDefaults() {
     const AppConfig defaults = Store::defaultConfig();
     m_config.glowIntensity = defaults.glowIntensity;
     m_config.glowInset = defaults.glowInset;
+    m_config.glowTopMargin = defaults.glowTopMargin;
+    m_config.glowBottomMargin = defaults.glowBottomMargin;
     m_config.glowCornerRadius = defaults.glowCornerRadius;
     m_config.glowBorderScale = defaults.glowBorderScale;
     m_config.glowOrbitSpeed = defaults.glowOrbitSpeed;
@@ -804,13 +821,15 @@ void Backend::setGlowPreviewPhase(const QString &phase) {
     }
 }
 
-void Backend::pushGlowPreviewLive(double intensity, double inset, double cornerRadius,
-                                  double borderScale, double orbitSpeed, int fadeMs) {
+void Backend::pushGlowPreviewLive(double intensity, double inset, int topMargin, int bottomMargin,
+                                  double cornerRadius, double borderScale, double orbitSpeed, int fadeMs) {
     if (!m_glowPreviewActive || !isVoxGuiExecutable())
         return;
     AppConfig live = m_config;
     live.glowIntensity = qBound(0.10, intensity, 1.00);
     live.glowInset = qBound(0.0, inset, 40.0);
+    live.glowTopMargin = qBound(0, topMargin, AppConfig::maxGlowMargin);
+    live.glowBottomMargin = qBound(0, bottomMargin, AppConfig::maxGlowMargin);
     live.glowCornerRadius = qBound(0.0, cornerRadius, 120.0);
     live.glowBorderScale = qBound(0.30, borderScale, 1.30);
     live.glowOrbitSpeed = qBound(0.05, orbitSpeed, 1.50);

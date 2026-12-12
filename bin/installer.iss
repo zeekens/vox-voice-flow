@@ -2,7 +2,7 @@
 ; Run after `powershell -ExecutionPolicy Bypass -File bin\package.ps1`
 
 #define AppName "Vox"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define AppPublisher "Vox"
 #define AppExeName "vox.exe"
 

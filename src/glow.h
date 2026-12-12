@@ -12,6 +12,8 @@ class GlowController : public QObject {
     Q_PROPERTY(QString message READ message WRITE setMessage NOTIFY messageChanged)
     Q_PROPERTY(double glowIntensity READ glowIntensity WRITE setGlowIntensity NOTIFY glowIntensityChanged)
     Q_PROPERTY(double glowInset READ glowInset WRITE setGlowInset NOTIFY glowInsetChanged)
+    Q_PROPERTY(int glowTopMargin READ glowTopMargin NOTIFY glowMarginsChanged)
+    Q_PROPERTY(int glowBottomMargin READ glowBottomMargin NOTIFY glowMarginsChanged)
     Q_PROPERTY(double glowCornerRadius READ glowCornerRadius WRITE setGlowCornerRadius NOTIFY glowCornerRadiusChanged)
     Q_PROPERTY(double glowBorderScale READ glowBorderScale WRITE setGlowBorderScale NOTIFY glowBorderScaleChanged)
     Q_PROPERTY(double glowOrbitSpeed READ glowOrbitSpeed WRITE setGlowOrbitSpeed NOTIFY glowOrbitSpeedChanged)
@@ -49,6 +51,10 @@ public:
     double glowInset() const { return m_glowInset; }
     void setGlowInset(double inset);
 
+    int glowTopMargin() const { return m_topMargin; }
+    int glowBottomMargin() const { return m_bottomMargin; }
+    void setGlowMargins(int top, int bottom);
+
     double glowCornerRadius() const { return m_glowCornerRadius; }
     void setGlowCornerRadius(double radius);
 
@@ -69,6 +75,7 @@ signals:
     void messageChanged();
     void glowIntensityChanged();
     void glowInsetChanged();
+    void glowMarginsChanged();
     void glowCornerRadiusChanged();
     void glowBorderScaleChanged();
     void glowOrbitSpeedChanged();
@@ -84,6 +91,8 @@ private:
     QString m_message;
     double m_glowIntensity = 0.75;
     double m_glowInset = 12.0;
+    int m_topMargin = 0;
+    int m_bottomMargin = 0;
     double m_glowCornerRadius = 42.0;
     double m_glowBorderScale = 0.60;
     double m_glowOrbitSpeed = 0.30;
