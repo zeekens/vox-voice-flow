@@ -163,36 +163,54 @@ struct VocabularyView: View {
 struct UsageView: View {
     @ObservedObject var session: Session
     @State private var reset = false
+    @State private var period = UsagePeriod.all
     var body: some View {
-        let t = session.ledger.total
+        let report = period.report(session.ledger)
+        let t = report.total
+        let cost = report.cost
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                Picker("Usage period", selection: $period) {
+                    ForEach(UsagePeriod.allCases, id: \.self) { Text($0.title.localized).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 470)
                 HStack(spacing: 12) {
                     stat("Requests", t.requests.formatted())
                     stat("Total tokens", t.totalTokens.formatted())
                     stat("Audio", Duration.seconds(t.audioSeconds).formatted(.time(pattern: .minuteSecond)))
+                    stat("Est. API spend (USD)", cost.display).help(cost.note)
                 }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Estimates use Probe rates. Providers determine actual charges.")
+                    if cost.status == .partial { Text("Partial estimate").fontWeight(.medium) }
+                    if !cost.detail.isEmpty { Text(cost.detail) }
+                    if period != .all {
+                        Text("Older usage recorded without per-call dates is included in All time.")
+                    }
+                }.font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Text("Per-model breakdown").font(.headline)
                     Spacer()
-                    Button("Reset usage…") { reset = true }.disabled(t.requests == 0).confirmationDialog(
+                    Button("Reset usage…") { reset = true }.disabled(session.ledger.usage.isEmpty).confirmationDialog(
                         "Reset all usage statistics?", isPresented: $reset
                     ) {
-                        Button("Reset usage", role: .destructive) { session.updateLedger { $0.usage.removeAll() } }
+                        Button("Reset usage", role: .destructive) { session.updateLedger { $0.resetUsage() } }
                     }
                 }
-                if t.requests == 0 {
+                if report.models.isEmpty {
                     ContentUnavailableView(
-                        "No requests yet", systemImage: "chart.bar",
-                        description: Text("Run a dictation to see model usage."))
+                        period == .all ? "No requests yet" : "No requests in this period",
+                        systemImage: "chart.bar",
+                        description: Text(period == .all ? "Run a dictation to see model usage." : "Choose another period."))
                 }
-                ForEach(session.ledger.usage) { u in
+                ForEach(report.models) { row in
+                    let u = row.usage
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
                             Text(u.model).font(.headline)
-                            Text(u.backend).foregroundStyle(.secondary)
+                            Text(row.backendLabel).foregroundStyle(.secondary)
                             Spacer()
                             Text("\(u.requests) requests")
+                            Text(row.cost.display).fontWeight(.semibold).monospacedDigit().help(row.cost.note)
                         }
                         ProgressView(value: Double(u.requests), total: Double(max(1, t.requests)))
                         Text(
@@ -200,6 +218,12 @@ struct UsageView: View {
                         )
                         Text("Audio tokens  \(u.audioInputTokens)     Text tokens  \(u.textInputTokens)").font(.caption)
                             .foregroundStyle(.secondary)
+                        if let cached = u.cachedInputTokens, cached > 0 {
+                            Text("Cached input tokens  \(cached)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !row.cost.detail.isEmpty {
+                            Text(row.cost.detail).font(.caption).foregroundStyle(.secondary)
+                        }
                     }.padding(18).surface()
                 }
                 Text("Local recognition is counted by duration. Token counts are shown when reported by the provider.")
@@ -210,7 +234,7 @@ struct UsageView: View {
     func stat(_ label: LocalizedStringKey, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).foregroundStyle(.secondary)
-            Text(value).font(.title.bold()).monospacedDigit()
+            Text(value).font(.title.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(18).surface()
     }

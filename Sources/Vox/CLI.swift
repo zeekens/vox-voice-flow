@@ -13,7 +13,7 @@ struct CLI {
           vox transcribe <file>            Transcribe audio
           vox process <text|->             Rewrite text or standard input
           vox modes | history [--limit N]  Inspect modes or transcripts
-          vox usage [--reset]              Inspect or reset model usage
+          vox usage [--period all|today|7d|30d] [--reset]   Inspect or reset model usage and estimated API spend
           vox set <key> <value>            Change a preference
           vox set <provider>-key -         Read a nonempty API key from standard input
           vox set <provider>-key --remove  Delete a stored API key
@@ -28,7 +28,7 @@ struct CLI {
           codex-model, custom-stt-command, glow, glow-intensity, glow-inset,
           glow-top-margin, glow-bottom-margin,
           glow-corner, glow-thickness, glow-orbit, glow-fade, auto-paste, notify,
-          ptt-key, ptt-key-2, toggle-hotkey, open-hotkey, launch-at-startup
+          ptt-key, ptt-key-2, toggle-hotkey, open-hotkey, launch-at-startup, menu-bar-icon
           ptt-key-mode, ptt-key-2-mode, toggle-hotkey-mode (hold or toggle)
         """
     var command: String
@@ -52,7 +52,7 @@ struct CLI {
             case "--paste", "--no-paste": options["paste"] = token == "--paste" ? "yes" : "no"
             case "--preview", "--reset", "--verify": options[String(token.dropFirst(2))] = "yes"
             case "--mode", "--backend", "--language", "--limit", "--phase", "--message", "--intensity", "--inset",
-                "--corner", "--border-scale", "--orbit-speed", "--fade-ms", "--timeout", "--idle-timeout":
+                "--corner", "--border-scale", "--orbit-speed", "--fade-ms", "--timeout", "--idle-timeout", "--period":
                 guard let value = iterator.next() else { throw VoxError("Missing value for \(token).") }
                 options[String(token.dropFirst(2))] = value
             default:
@@ -123,9 +123,12 @@ struct CLI {
         switch command {
         case "-h", "--help", "help": print(Self.help)
         case "-v", "--version":
-            print(
-                "Vox for Mac "
-                    + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.0"))
+            let invocation = URL(filePath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+            let app = invocation.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            let versionKey = "CFBundleShortVersionString"
+            let version = Bundle.main.object(forInfoDictionaryKey: versionKey) as? String
+                ?? (app.pathExtension == "app" ? Bundle(url: app)?.object(forInfoDictionaryKey: versionKey) as? String : nil)
+            print("Vox for Mac " + (version ?? "development build"))
         case "probe":
             guard args.count == 1, let provider = args.first, ["openai", "gemini"].contains(provider) else {
                 throw VoxError("Use vox probe openai|gemini [--verify].")
@@ -193,23 +196,50 @@ struct CLI {
         case "modes": try emit(Self.encoded(c.modes), c.modes.map { "\($0.id)\t\($0.name)" }.joined(separator: "\n"))
         case "usage":
             if options["reset"] != nil {
-                try store.record { $0.usage.removeAll() }
+                try store.record { $0.resetUsage() }
                 _ = try IPC.request(["command": "reload"])
                 try emit(["ok": true, "reset": true], "Usage reset")
                 return
             }
-            let data = try store.ledger()
-            let total = data.total
+            guard let period = UsagePeriod(rawValue: options["period"] ?? "all") else {
+                throw VoxError("Use --period all, today, 7d or 30d.")
+            }
+            let report = try period.report(store.ledger())
+            let total = report.total
+            let cost = report.cost
+            let models = try report.models.map { row -> JSON in
+                var result = try Self.encoded(row.usage) as! JSON
+                result["backend"] = row.backendLabel
+                result["cachedInputTokens"] = row.usage.cachedInputTokens ?? 0
+                result["estimatedApiCostUsd"] = row.cost.usd
+                result["costStatus"] = row.cost.status.rawValue
+                result["costDisplay"] = row.cost.display
+                result["costDetail"] = row.cost.detail
+                result["unpricedRequests"] = row.cost.unpriced
+                result["unpricedTokens"] = row.cost.unpricedTokens
+                result["meteredRequests"] = row.cost.metered
+                result["meteredPricedRequests"] = row.cost.priced
+                result["nonMeteredRequests"] = row.cost.nonMetered
+                return result
+            }
             try emit(
                 [
-                    "models": try Self.encoded(data.usage), "totalTokens": total.totalTokens,
+                    "models": models, "period": period.rawValue, "totalTokens": total.totalTokens,
                     "totalRequests": total.requests,
                     "totalInputTokens": total.inputTokens, "totalOutputTokens": total.outputTokens,
                     "audioSeconds": total.audioSeconds,
+                    "totalCachedInputTokens": total.cachedInputTokens ?? 0,
+                    "estimatedApiCostUsd": cost.usd, "costStatus": cost.status.rawValue,
+                    "costDisplay": cost.display, "costNote": cost.note,
+                    "unpricedRequests": cost.unpriced, "unpricedTokens": cost.unpricedTokens,
+                    "totalMeteredRequests": cost.metered, "totalMeteredPricedRequests": cost.priced,
+                    "totalNonMeteredRequests": cost.nonMetered,
                 ],
-                (["\(total.totalTokens) tokens · \(total.requests) requests"]
-                    + data.usage.map { "\($0.id)  \($0.totalTokens) tokens  \($0.requests) requests" }).joined(
-                        separator: "\n"))
+                (["\(total.totalTokens) tokens · \(total.requests) requests",
+                    "Estimated metered API spend (USD): \(cost.display)", cost.note]
+                    + report.models.map {
+                        "\($0.usage.model) [\($0.backendLabel)]  \($0.usage.totalTokens) tokens  \($0.cost.display)"
+                    }).filter { !$0.isEmpty }.joined(separator: "\n"))
         case "transcribe", "process":
             guard !args.isEmpty else { throw VoxError("Supply a file or text. See vox help.") }
             c = try Self.overrides(options, config: c)

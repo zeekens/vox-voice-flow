@@ -9,7 +9,7 @@ import SwiftUI
     private var attachment: Task<Void, Never>?
     private var storm: StormView?
     private var phase = ""
-    private var microphoneLevel = 0.0
+    private let microphone = VoiceMeter()
 
     // Compile away from the microphone and the main thread. The cached pipeline
     // uses no drawables and schedules no frames while the panel is hidden.
@@ -25,7 +25,7 @@ import SwiftUI
     }
 
     func setLevel(_ input: Double) {
-        microphoneLevel = input
+        microphone.level = input
         storm?.meter = input
     }
 
@@ -72,7 +72,7 @@ import SwiftUI
             }
         let root = NSView(frame: CGRect(origin: .zero, size: frame.size))
         root.wantsLayer = true
-        let hud = Self.badge(title, detail: detail, tint: tint)
+        let hud = Self.badge(title, detail: detail, tint: tint, meter: microphone, preview: preview)
         let size = hud.fittingSize
         let width = min(size.width, root.bounds.width - 80, 620)
         let reserved = screen.frame.maxY - frame.maxY
@@ -102,7 +102,7 @@ import SwiftUI
                     storm = view
                 }
                 view.simulateVoice = preview
-                view.meter = microphoneLevel
+                view.meter = microphone.level
                 root.addSubview(view, positioned: .below, relativeTo: hud)
                 view.needsDisplay = true
             } else {
@@ -130,14 +130,20 @@ import SwiftUI
         }
     }
 
-    static func badge(_ title: String, detail: String, tint: NSColor) -> NSView {
+    static func badge(
+        _ title: String, detail: String, tint: NSColor, meter: VoiceMeter? = nil, preview: Bool = false
+    ) -> NSView {
         NSHostingView(
             rootView: HStack(spacing: 10) {
-                Image(
-                    systemName: title == "Error"
-                        ? "exclamationmark.triangle.fill" : title == "Completed" ? "checkmark.circle.fill" : "waveform"
-                )
-                .foregroundStyle(Color(nsColor: tint))
+                if title == "Listening" {
+                    VoiceBars(meter: meter ?? VoiceMeter(), preview: preview)
+                        .foregroundStyle(Color(nsColor: tint))
+                } else {
+                    Image(
+                        systemName: title == "Error"
+                            ? "exclamationmark.triangle.fill" : title == "Completed" ? "checkmark.circle.fill" : "waveform"
+                    ).foregroundStyle(Color(nsColor: tint))
+                }
                 Text(title.localized).bold()
                 if !detail.isEmpty { Text(detail.localized).foregroundStyle(.secondary).lineLimit(2) }
             }.font(.system(size: 14)).padding(.horizontal, 18).padding(.vertical, 12)

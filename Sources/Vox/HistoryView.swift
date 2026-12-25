@@ -68,10 +68,10 @@ struct HistoryView: View {
                 .system(size: 26, weight: .semibold, design: .rounded))
             if session.active {
                 Text(session.config.mode.displayName).foregroundStyle(.secondary)
-            } else if let combo = Shortcut(session.config.toggleHotkey) {
+            } else if let shortcut = session.config.dictationShortcuts.last, shortcut.key != "none" {
                 HStack(spacing: 6) {
                     Text(session.config.toggleHotkeyMode == .hold ? LocalizedStringKey("Hold") : "Press")
-                    KeyCap(combo.display)
+                    KeyCap(shortcut.display)
                     Text("to dictate in any app.")
                 }.foregroundStyle(.secondary)
             } else {

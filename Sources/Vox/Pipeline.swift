@@ -14,6 +14,11 @@ struct Pipeline {
         self.useWorker = useWorker
     }
 
+    private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Int {
+        let duration = start.duration(to: .now).components
+        return max(1, Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000))
+    }
+
     static func clean(_ input: String) throws -> String {
         var s = input.trimmed
         let fence = String(repeating: "\u{60}", count: 3)
@@ -50,13 +55,15 @@ struct Pipeline {
             onStage("Transcribing")
             let duration = try Audio.inspect(file)
             entry.durationMs = Int(duration * 1000)
+            let started = ContinuousClock.now
             let result: Output
             switch c.transcriptionBackend {
             case "apple":
                 let candidate = try await LocalSpeech.recognize(file, config: c, warmup: warmup)
                 result = Output(
                     text: candidate.text,
-                    usage: Usage(backend: "apple", model: "Dictation · \(candidate.language)", audioSeconds: duration))
+                    usage: Usage(backend: "apple", model: "Dictation · \(candidate.language)", audioSeconds: duration,
+                        billing: Billing(path: .local)))
             case "openai", "gemini":
                 let upload = (try? Audio.compact(file, in: dir, provider: c.transcriptionBackend)) ?? file
                 try Task.checkCancellation()
@@ -71,7 +78,11 @@ struct Pipeline {
             default: throw VoxError("Unsupported speech backend.")
             }
             entry.rawText = try Self.clean(result.text)
-            entry.usages.append(result.usage)
+            var usage = result.usage
+            usage.activeSeconds = duration
+            usage.stage = .transcription
+            usage.latencyMs = Self.elapsedMilliseconds(since: started)
+            entry.usages.append(usage)
         case .text(let text):
             guard !text.trimmed.isEmpty else { throw VoxError("Enter text to process.") }
             entry.transcriptionBackend = "text"
@@ -82,18 +93,23 @@ struct Pipeline {
         if c.postProcessBackend != "none" {
             onStage("Formatting")
             do {
+                let started = ContinuousClock.now
                 let output: Output
                 switch c.postProcessBackend {
                 case "gemini": output = try await web.gemini(c.prompt(text: final))
                 case "apple":
                     output = Output(
                         text: try await LocalSpeech.format(final, config: c),
-                        usage: Usage(backend: "apple", model: "Apple Intelligence"))
+                        usage: Usage(backend: "apple", model: "Apple Intelligence", billing: Billing(path: .local)))
                 case "agy": output = try await agy(c, text: final, dir: dir)
                 case "codex": output = try await Commands.codex(c.prompt(text: final), model: c.codexModel, in: dir)
                 default: throw VoxError("Unsupported post-processor.")
                 }
-                entry.usages.append(output.usage)
+                var usage = output.usage
+                usage.activeSeconds = Double(entry.durationMs) / 1000
+                usage.stage = .postprocess
+                usage.latencyMs = Self.elapsedMilliseconds(since: started)
+                entry.usages.append(usage)
                 final = try Self.clean(output.text)
             } catch {
                 try Task.checkCancellation()

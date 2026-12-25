@@ -49,6 +49,7 @@ enum Page: String, CaseIterable, Identifiable {
             if oldValue.dictationShortcuts != config.dictationShortcuts || oldValue.openHotkey != config.openHotkey {
                 onConfig()
             }
+            if oldValue.showsMenuBarIcon != config.showsMenuBarIcon { onMenuBarChanged() }
             if !config.borderGlow {
                 endPreview()
                 glow.hide(config, now: true)
@@ -90,6 +91,7 @@ enum Page: String, CaseIterable, Identifiable {
     var onState: () -> Void = {}
     var onOpen: () -> Void = {}
     var onConfig: () -> Void = {}
+    var onMenuBarChanged: () -> Void = {}
     var resetShortcutPress: () -> Void = {}
     var active: Bool { phase != "Idle" }
     var listening: Bool { phase == "Listening" }
@@ -155,12 +157,12 @@ enum Page: String, CaseIterable, Identifiable {
         let access = CGPreflightPostEventAccess()
         let input = CGPreflightListenEventAccess()
         let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        let refreshKeys = input != inputMonitoring
+            || (access != pasteAllowed && Config.mouseKeys.contains(config.toggleHotkey))
         if access != pasteAllowed { pasteAllowed = access }
         if microphone != mic { mic = microphone }
-        if input != inputMonitoring {
-            inputMonitoring = input
-            onConfig()
-        }
+        if input != inputMonitoring { inputMonitoring = input }
+        if refreshKeys { onConfig() }
     }
     func requestInputMonitoring() {
         if !CGRequestListenEventAccess() { privacy("ListenEvent") }
@@ -311,10 +313,10 @@ enum Page: String, CaseIterable, Identifiable {
                         }
                         recorder.updateMeters()
                         let db = Double(recorder.averagePower(forChannel: 0))
-                        level = min(1, max(0, (db + 55) / 50))
+                        level = VoiceLevel.follow(level, target: VoiceLevel.response(to: db), seconds: 0.05)
                         if snapshot.borderGlow { glow.setLevel(level) }
                         elapsed = Int(recorder.currentTime)
-                        do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+                        do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                     }
                 }
             } catch { fail(error) }
@@ -336,6 +338,7 @@ enum Page: String, CaseIterable, Identifiable {
         options = updated
         isHold = false
         meter?.cancel()
+        level = 0
         phase = "Transcribing"
         let token = generation
         job = Task {

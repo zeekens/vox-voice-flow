@@ -1,12 +1,20 @@
 import AppKit
 import SwiftUI
 
+private final class VoxWindow: NSWindow {
+    var minimizeToMenuBar: (() -> Bool)?
+
+    override func miniaturize(_ sender: Any?) {
+        if minimizeToMenuBar?() != true { super.miniaturize(sender) }
+    }
+}
+
 @MainActor final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let session = Session()
     private let server = IPC()
     private let keys = Hotkeys()
-    private var window: NSWindow?
-    private var status: NSStatusItem!
+    private var window: VoxWindow?
+    private var status: NSStatusItem?
     private var background = false
     private var shuttingDown = false
 
@@ -48,6 +56,7 @@ import SwiftUI
         if session.config.borderGlow { session.glow.prepare() }
         session.onOpen = { [weak self] in self?.show() }
         session.onState = { [weak self] in self?.updateStatus() }
+        session.onMenuBarChanged = { [weak self] in self?.updateMenuBar() }
         session.onConfig = { [weak self] in
             guard let self else { return }
             session.keyWarning = keys.install(session.config)
@@ -58,11 +67,7 @@ import SwiftUI
         keys.open = { [weak self] in self?.show() }
         keys.windowKey = { [weak self] in self?.handle($0) ?? false }
         session.onConfig()
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let popup = NSMenu()
-        popup.delegate = self
-        status.menu = popup
-        updateStatus()
+        updateMenuBar()
         setupMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(sleepNow), name: NSWorkspace.willSleepNotification, object: nil)
@@ -91,7 +96,7 @@ import SwiftUI
     }
     func windowWillClose(_ notification: Notification) {
         session.endPreview()
-        if !shuttingDown { NSApp.setActivationPolicy(.accessory) }
+        if !shuttingDown && status?.isVisible == true { NSApp.setActivationPolicy(.accessory) }
     }
     func applicationWillTerminate(_ notification: Notification) {
         shuttingDown = true
@@ -109,7 +114,7 @@ import SwiftUI
         NSApp.setActivationPolicy(.regular)
         if window == nil {
             let frame = NSRect(x: 0, y: 0, width: 1030, height: 690)
-            let w = NSWindow(
+            let w = VoxWindow(
                 contentRect: frame, styleMask: [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered, defer: false)
             w.title = "Vox"
@@ -117,6 +122,7 @@ import SwiftUI
             w.titlebarAppearsTransparent = true
             w.isReleasedWhenClosed = false
             w.delegate = self
+            w.minimizeToMenuBar = { [weak self] in self?.minimizeToMenuBar() ?? false }
             let content = NSHostingView(rootView: RootView(session: session))
             content.sizingOptions = []
             w.contentView = content
@@ -129,7 +135,33 @@ import SwiftUI
             window = w
         }
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
+    }
+    private func minimizeToMenuBar() -> Bool {
+        guard let window, status?.isVisible == true else { return false }
+        session.endPreview()
+        window.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
+        return true
+    }
+    private func updateMenuBar() {
+        if session.config.showsMenuBarIcon {
+            guard status == nil else { return }
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let popup = NSMenu()
+            popup.delegate = self
+            item.menu = popup
+            status = item
+            updateStatus()
+            if (background || window != nil) && window?.isVisible != true && window?.isMiniaturized != true {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        } else {
+            NSApp.setActivationPolicy(.regular)
+            if let status { NSStatusBar.system.removeStatusItem(status) }
+            status = nil
+        }
     }
     private func updateStatus() {
         let symbol = session.listening ? "record.circle.fill" : session.active ? "ellipsis.circle" : "waveform"
@@ -138,6 +170,13 @@ import SwiftUI
     }
     @objc private func toggle() { session.toggle() }
     @objc private func cancel() { session.cancel() }
+    @objc private func openFromMenuBar() {
+        // Change activation policy after the status menu finishes tracking.
+        perform(#selector(show), with: nil, afterDelay: 0, inModes: [.default])
+    }
+    @objc private func settingsFromMenuBar() {
+        perform(#selector(settings), with: nil, afterDelay: 0, inModes: [.default])
+    }
     @objc private func settings() {
         show()
         session.page = .settings
@@ -154,7 +193,7 @@ import SwiftUI
         func add(_ name: String, _ action: Selector, _ key: String = "") {
             menu.addItem(withTitle: name.localized, action: action, keyEquivalent: key).target = self
         }
-        add("Open Vox", #selector(show))
+        add("Open Vox", #selector(openFromMenuBar))
         add(
             session.listening ? "Stop dictation" : session.active ? "Cancel processing" : "Start dictation",
             #selector(toggle))
@@ -174,7 +213,7 @@ import SwiftUI
         if session.config.autoPaste && !session.pasteAllowed {
             add("Allow auto-paste", #selector(allowPaste))
         }
-        add("Settings…", #selector(settings), ",")
+        add("Settings…", #selector(settingsFromMenuBar), ",")
         menu.addItem(
             withTitle: "Quit Vox".localized, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }

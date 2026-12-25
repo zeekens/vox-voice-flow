@@ -3,6 +3,21 @@ import XCTest
 @testable import Vox
 
 final class ShortcutTests: XCTestCase {
+    func testDedicatedMouseTogglePersistsAndRejectsConflicts() throws {
+        var config = Config()
+        try config.set("toggle-hotkey", "Mouse4")
+        let roundTrip = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
+        XCTAssertEqual(roundTrip.toggleHotkey, "mouse4")
+        let shortcut = try XCTUnwrap(roundTrip.dictationShortcuts.last)
+        var press = ShortcutPress()
+        XCTAssertEqual(press.handle(shortcut, down: true), .toggle)
+        XCTAssertNil(press.handle(shortcut, down: true))
+        XCTAssertNil(press.handle(shortcut, down: false))
+        config.pttKey2 = "mouse4"
+        XCTAssertThrowsError(try config.validateShortcuts())
+        XCTAssertThrowsError(try config.set("open-hotkey", "mouse4"))
+    }
+
     func testLegacySettingsAndNewModesRoundTrip() throws {
         let old = Config()
         var data = try XCTUnwrap(try CLI.encoded(old) as? JSON)

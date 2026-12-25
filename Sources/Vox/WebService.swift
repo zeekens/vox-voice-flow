@@ -24,14 +24,18 @@ extension Usage {
         item.totalTokens = data.count("total_tokens", "totalTokenCount", "total_token_count", "totalTokens")
         if item.totalTokens == 0 { item.totalTokens = item.inputTokens + item.outputTokens }
         let details = data.object("input_token_details")
-        item.audioInputTokens = details.count("audio_tokens")
-        item.textInputTokens = details.count("text_tokens")
+        item.audioInputTokens = (details["audio_tokens"] ?? data["audio_tokens"] ?? data["audioInputTokens"]) as? Int ?? 0
+        item.textInputTokens = (details["text_tokens"] ?? data["text_tokens"] ?? data["textInputTokens"]) as? Int ?? 0
+        item.cachedInputTokens = (details["cached_tokens"] as? Int) ?? data.count(
+            "cached_input_tokens", "cached_tokens", "cachedInputTokens", "cachedContentTokenCount",
+            "cached_content_token_count")
         for part in data.objects("promptTokensDetails") + data.objects("prompt_tokens_details") {
             if part.string("modality") == "AUDIO" { item.audioInputTokens += part.count("tokenCount", "token_count") }
             if part.string("modality") == "TEXT" { item.textInputTokens += part.count("tokenCount", "token_count") }
         }
-        if backend == "codex" { item.textInputTokens = max(0, item.inputTokens - data.count("cached_input_tokens")) }
-        item.audioSeconds = data["seconds"] as? Double ?? duration
+        if backend == "codex" { item.textInputTokens = max(0, item.inputTokens - (item.cachedInputTokens ?? 0)) }
+        let reported = data["seconds"] as? Double ?? 0
+        item.audioSeconds = reported > 0 ? reported : duration
         return item
     }
 }
@@ -188,11 +192,11 @@ struct WebService {
             type: "multipart/form-data; boundary=\(boundary)")
         let text = json.string("text")
         if Self.echo(text, hints: hints) { throw VoxError.silent }
-        return Output(
-            text: text,
-            usage: .tokens(
-                json.object("usage"), backend: "openai", model: model,
-                duration: json["duration"] as? Double ?? duration))
+        let reportedDuration = json["duration"] as? Double ?? 0
+        var usage = Usage.tokens(
+            json.object("usage"), backend: "openai", model: model, duration: reportedDuration > 0 ? reportedDuration : duration)
+        usage.billing = Billing.forBackend("openai", config: config)
+        return Output(text: text, usage: usage)
     }
 
     func gemini(_ prompt: String, file: URL? = nil, duration: Double = 0) async throws -> Output {
@@ -222,6 +226,9 @@ struct WebService {
         let result = candidate.object("content").objects("parts")
         let text = result.filter { $0["thought"] as? Bool != true }.map { $0.string("text") }.joined()
         let details = json["usageMetadata"] as? JSON ?? json.object("usage_metadata")
-        return Output(text: text, usage: .tokens(details, backend: "gemini", model: model, duration: duration))
+        var usage = Usage.tokens(details, backend: "gemini", model: model, duration: duration)
+        usage.audioSeconds = file == nil ? 0 : duration
+        usage.billing = Billing.forBackend("gemini", config: config)
+        return Output(text: text, usage: usage)
     }
 }

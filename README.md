@@ -4,12 +4,14 @@ A native Swift port of [Vox](https://github.com/zeekens/vox-voice-flow) for Appl
 
 ## Getting started
 
-1. Extract `Vox-arm64.zip` and move `Vox.app` to Applications before granting permissions. For a local build, use `dist/Vox.app`. Closing the window leaves the waveform menu bar item available. Use **Quit Vox** to stop it.
+1. Extract `Vox-arm64.zip` and move `Vox.app` to Applications before granting permissions. For a local build, use `dist/Vox.app`. The waveform icon appears in the menu bar by default.
 2. Click **Dictate** and allow microphone access, or use **Import audio** to try an existing clip. In **Settings → Speech**, download a missing English or Swedish speech asset if needed.
 3. Click in a text box in another app. Press **Control–Option–Space** to start and again to finish. Keep that app focused while Vox transcribes. Use **⌘V** to paste manually if needed.
 4. To apply a prompt to local speech, select a **Post-processor** in **Settings → Speech**. With the default *None*, Apple transcribes with punctuation and Vox applies vocabulary replacements. The translation, code, email and custom instructions require a processor or a combined speech provider.
 
 ### Keyboard and menu bar
+
+Click the yellow minimize button or press **⌘M** to send Vox to the menu bar. Closing the window also leaves Vox running. Click the waveform and choose **Open Vox** to bring it back, or **Quit Vox** to stop it. To use standard Dock minimization, turn off **Show Vox in the menu bar** in **Settings → Shortcuts & delivery**.
 
 | Action | Default shortcut |
 | --- | --- |
@@ -24,7 +26,7 @@ A native Swift port of [Vox](https://github.com/zeekens/vox-voice-flow) for Appl
 
 In **Settings → Shortcuts & delivery**, choose **Hold** or **Toggle** separately for two individual keys and one key combination. Hold records until release. Toggle starts and stops on successive presses. Tap a right-side modifier by itself to toggle. Using it in a chord like ⌘V cancels the tap.
 
-Single keys can use right-side modifiers, F13–F20 or mouse buttons 3–5. Combinations use physical US key positions. Enter a combination like `ctrl+alt+space` or `cmd+shift+d`, then click **Apply shortcuts**. Enter `none` to disable a binding. Changes to **Hold** and **Toggle** take effect immediately.
+Single keys can use right-side modifiers, F13–F20 or mouse buttons 3–5. The dictation combination also accepts mouse buttons 3–5. Keyboard combinations use physical US key positions. Enter a combination like `ctrl+alt+space` or `cmd+shift+d`, then click **Apply shortcuts**. Enter `none` to disable a binding. Changes to **Hold** and **Toggle** take effect immediately.
 
 Use **Test shortcuts** to try each binding in another app for 20 seconds without recording. From the CLI, start the test with `vox test-shortcuts` and check the result with `vox status --json`. Use `vox set` with `ptt-key-mode`, `ptt-key-2-mode` or `toggle-hotkey-mode` and a value of `hold` or `toggle` to change the behavior.
 
@@ -39,6 +41,12 @@ If the switch is on but Vox still reports missing permission after an update, re
 In **Settings → Border glow**, turn on **Preview glow**. Increase **Top margin** to leave the menu bar clear or **Bottom margin** to leave room for the Dock. Both default to zero. **Edge inset** adjusts the border inside that space.
 
 The CLI equivalents are `vox set glow-top-margin 32` and `vox set glow-bottom-margin 80` (0–240 points each).
+
+## Usage estimates
+
+The **Usage** pane estimates metered API spend in USD for each model and for the selected period. Local and subscription/OAuth CLI runs keep their token and request counts. Usage with an unknown billing path, missing rates or insufficient measurement is marked **Unpriced**. A partial total shows the known amount with a **+**. Use `vox usage --period today --json` for the same breakdown from the CLI.
+
+Open **Details** under a model’s estimated USD per active hour to see the raw Probe rate and the calculation basis. Observed rates need at least three eligible calls and one minute of active speech on that path. Until enough usage is recorded, a baseline uses 60 minutes at the catalog’s per-minute rate or the token assumptions shown in Details. The latency badge switches from a short-clip baseline to the median of at least three timed calls. Hourly estimates exclude idle time.
 
 ## Providers and privacy
 

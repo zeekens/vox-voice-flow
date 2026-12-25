@@ -70,6 +70,8 @@ import Carbon
     private var handler: EventHandlerRef?
     private var monitors = [Any]()
     private var tap: CFMachPort?
+    private var mouseTap: CFMachPort?
+    private var dedicatedMouseKey: String?
     private var shortcuts = [DictationShortcut]()
     private var press = ShortcutPress()
     var action: (DictationShortcut, ShortcutPress.Action) -> Void = { _, _ in }
@@ -89,6 +91,9 @@ import Carbon
         reset()
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
+        if let mouseTap { CFMachPortInvalidate(mouseTap) }
+        mouseTap = nil
+        dedicatedMouseKey = nil
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
         for ref in refs { UnregisterEventHotKey(ref) }
@@ -164,7 +169,14 @@ import Carbon
                     : "Allow Input Monitoring to use right-side modifier keys in other apps.").localized)
         }
 
-        // Mouse buttons are independent of keyboard and paste permissions.
+        // Input can still be monitored if macOS permits observation only.
+        if Config.mouseKeys.contains(c.toggleHotkey), ![c.pttKey, c.pttKey2].contains(c.toggleHotkey) {
+            dedicatedMouseKey = c.toggleHotkey
+            if CGPreflightPostEventAccess() { installMouseTap() }
+            if mouseTap == nil {
+                warnings.append("Allow Vox to control other apps to suppress the mouse button’s usual action.".localized)
+            }
+        }
         let mouse: NSEvent.EventTypeMask = [.otherMouseDown, .otherMouseUp]
         if useMouse {
             if let global = NSEvent.addGlobalMonitorForEvents(
@@ -190,7 +202,9 @@ import Carbon
                 switch event.type {
                 case .flagsChanged: self.modifier(event.keyCode, flags: UInt64(event.modifierFlags.rawValue))
                 case .leftMouseDown, .rightMouseDown: self.press.mouseDown()
-                case .otherMouseDown, .otherMouseUp: self.mouseButton(event)
+                case .otherMouseDown, .otherMouseUp:
+                    self.mouseButton(event)
+                    if self.dedicatedMouseKey == "mouse\(event.buttonNumber + 1)" { return nil }
                 case .keyDown:
                     if !self.globalModifiers { self.cancelModifierChord() }
                     if self.windowKey(event) { return nil }
@@ -202,6 +216,37 @@ import Carbon
             monitors.append(local)
         }
         return warnings.joined(separator: " ")
+    }
+
+    private func installMouseTap() {
+        let mask: CGEventMask = (1 << CGEventType.otherMouseDown.rawValue) | (1 << CGEventType.otherMouseUp.rawValue)
+        let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: mask, callback: { _, type, event, context in
+                guard let context else { return Unmanaged.passUnretained(event) }
+                let object = Unmanaged<Hotkeys>.fromOpaque(context).takeUnretainedValue()
+                let handled = MainActor.assumeIsolated {
+                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                        object.reset()
+                        if let tap = object.mouseTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                        return false
+                    }
+                    guard type == .otherMouseDown || type == .otherMouseUp,
+                        let key = object.dedicatedMouseKey,
+                        key == "mouse\(event.getIntegerValueField(.mouseEventButtonNumber) + 1)",
+                        let shortcut = object.shortcuts.first(where: { $0.key == key })
+                    else { return false }
+                    let down = type == .otherMouseDown
+                    if down { object.press.mouseDown() }
+                    object.handle(shortcut, down: down)
+                    return true
+                }
+                return handled ? nil : Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque())
+        guard let port, let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return }
+        mouseTap = port
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
     }
 
     private func installModifierTap() {

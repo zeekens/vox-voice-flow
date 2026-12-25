@@ -102,7 +102,7 @@ enum Commands {
         let result = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON
         return Output(
             text: result?["text"] as? String ?? text,
-            usage: Usage(backend: backend, model: backend, audioSeconds: duration))
+            usage: Usage(backend: backend, model: backend, audioSeconds: duration, billing: Billing.forBackend(backend, config: config)))
     }
 
     static func parseCodex(_ lines: String, errorLog: String, model: String) -> Output {
@@ -130,8 +130,10 @@ enum Commands {
             "-o", final.path, "-C", dir.path,
         ]
         if !model.isEmpty { args += ["-m", model] }
+        let billing = Billing.forBackend("codex", config: Config())
         let (lines, errors) = try await run("codex", args + ["-"], in: dir, stdin: prompt)
         var output = parseCodex(lines, errorLog: errors, model: model)
+        output.usage.billing = billing
         if let result = try? String(contentsOf: final, encoding: .utf8).trimmed, !result.isEmpty {
             output.text = result
         }
@@ -144,6 +146,7 @@ enum Commands {
 actor AgyWorker {
     static let shared = AgyWorker()
     private var child: Process?
+    private var childBilling = Billing.unknown
     private var writer: FileHandle?
     private var reader: FileHandle?
     private var buffer = Data()
@@ -227,8 +230,10 @@ actor AgyWorker {
         let output = Pipe()
         p.standardInput = input
         p.standardOutput = output
+        let billing = Billing.forBackend("agy", config: Config(), environment: p.environment ?? [:])
         try p.run()
         child = p
+        childBilling = billing
         writer = input.fileHandleForWriting
         reader = output.fileHandleForReading
         let fd = output.fileHandleForReading.fileDescriptor
@@ -261,13 +266,14 @@ actor AgyWorker {
             // warmup turn, keeping the complete request off the command line.
             let local = try stage(audio, in: scratch)
             let line = try requestLine(config.prompt(text: text, audio: local))
+            let billing = Billing.forBackend("agy", config: config)
             let output = try await Commands.run(
                 "agy", arguments(model, in: scratch), in: scratch, stdin: String(decoding: line, as: UTF8.self))
             for event in output.0.split(separator: "\n") {
                 if let obj = try? JSONSerialization.jsonObject(with: Data(event.utf8)) as? JSON,
                     obj.string("event") == "result"
                 {
-                    return try response(obj, model: model, duration: duration)
+                    return try response(obj, model: model, duration: duration, billing: billing)
                 }
             }
             throw VoxError("Antigravity returned no result. Check that agy supports stream-json.")
@@ -279,7 +285,7 @@ actor AgyWorker {
             try Task.checkCancellation()
             try send(config.prompt(text: text, audio: clip))
             let obj = try await next("result", seconds: 95)
-            let output = try response(obj, model: model, duration: duration)
+            let output = try response(obj, model: model, duration: duration, billing: childBilling)
             turns += 1
             return output
         } catch {
@@ -288,7 +294,7 @@ actor AgyWorker {
         }
     }
 
-    private func response(_ obj: JSON, model: String, duration: Double) throws -> Output {
+    private func response(_ obj: JSON, model: String, duration: Double, billing: Billing) throws -> Output {
         let result = obj.object("result")
         guard result.string("status") == "SUCCESS" else {
             throw VoxError("Antigravity could not process the dictation. Check its login and file access.")
@@ -296,9 +302,9 @@ actor AgyWorker {
         let usage =
             result["usage"] as? JSON ?? obj["usage"] as? JSON ?? result["token_usage"] as? JSON
             ?? result.object("stats")
-        return Output(
-            text: result.string("response"), usage: .tokens(usage, backend: "agy", model: model, duration: duration)
-        )
+        var recorded = Usage.tokens(usage, backend: "agy", model: model, duration: duration)
+        recorded.billing = billing
+        return Output(text: result.string("response"), usage: recorded)
     }
 
     private func stage(_ audio: URL?, in root: URL) throws -> URL? {

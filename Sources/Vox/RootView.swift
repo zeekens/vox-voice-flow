@@ -62,24 +62,27 @@ struct WaveArt: View {
 struct RecordButton: View {
     @ObservedObject var session: Session
     var large = false
+    var fullWidth = false
     var body: some View {
         Button(action: session.toggle) {
             HStack(spacing: 8) {
                 Image(systemName: session.listening ? "stop.fill" : session.active ? "xmark" : "mic.fill")
-                Text(session.listening ? "Stop  \(session.time)" : (session.active ? "Cancel" : "Dictate").localized)
+                Text(session.listening ? "Stop recording".localized : (session.active ? "Cancel" : "Dictate").localized)
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 if large && !session.active {
                     Text("Space").font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(
                         .white.opacity(0.17), in: RoundedRectangle(cornerRadius: 4))
                 }
             }
             .font(.system(size: large ? 15 : 13, weight: .semibold)).foregroundStyle(.white)
-            .padding(.horizontal, large ? 22 : 14).frame(height: large ? 42 : 32)
+            .padding(.horizontal, large ? 22 : 10).frame(height: large ? 42 : 32)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(
                 LinearGradient(
-                    colors: session.active ? [.pink, .red] : [.iris, .indigo], startPoint: .topLeading,
+                    colors: session.listening ? [.indigo, .aqua] : [.iris, .indigo], startPoint: .topLeading,
                     endPoint: .bottomTrailing), in: Capsule()
             )
-            .shadow(color: (session.active ? Color.red : Color.iris).opacity(0.2), radius: 6, y: 3)
+            .shadow(color: (session.listening ? Color.aqua : Color.iris).opacity(0.2), radius: 6, y: 3)
             .contentShape(Capsule())
         }.buttonStyle(.plain)
     }
@@ -112,7 +115,6 @@ struct RootView: View {
                         }
                         .buttonStyle(.borderless).foregroundStyle(.primary).disabled(session.active)
                     }
-                    if !empty { RecordButton(session: session) }
                 }.frame(height: 40).padding(.horizontal, 28).padding(.top, 36).padding(.bottom, 16)
                 if !session.message.isEmpty || session.active && !empty {
                     HStack {
@@ -123,9 +125,7 @@ struct RootView: View {
                         Text((session.active ? session.phase : session.message).localized).lineLimit(3).textSelection(
                             .enabled)
                         Spacer()
-                        if session.active {
-                            Button("Cancel", action: session.cancel)
-                        } else {
+                        if !session.active {
                             Button {
                                 session.message = ""
                             } label: {
@@ -166,9 +166,26 @@ struct RootView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 9) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40)
-                Text("Vox").font(.system(size: 26, weight: .bold, design: .rounded))
-            }.padding(.leading, 7).padding(.bottom, 24)
+                LogoLightning(listening: session.listening, busy: session.active && !session.listening, level: session.level)
+                    .frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Vox").font(.system(size: 24, weight: .bold, design: .rounded))
+                    Text(session.listening ? "\("Recording".localized) \(session.time)"
+                        : session.active ? session.phase.localized : "Ready".localized)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(session.active ? Color.iris : Color.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }.padding(.leading, 7).padding(.bottom, 8)
+            HStack(spacing: 6) {
+                RecordButton(session: session, fullWidth: true)
+                if session.listening {
+                    Button(action: session.cancel) {
+                        Image(systemName: "xmark").frame(width: 30, height: 32)
+                            .background(.primary.opacity(0.07), in: Capsule())
+                    }.buttonStyle(.plain).accessibilityLabel("Cancel").help("Cancel")
+                }
+            }.frame(height: 32).padding(.bottom, 11)
             ForEach(Page.allCases) { page in
                 let selected = session.page == page
                 Button {
@@ -199,24 +216,33 @@ struct RootView: View {
             Button {
                 session.page = .settings
             } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: session.config.transcriptionBackend == "apple" ? "apple.logo" : "waveform").font(
-                        .system(size: 16))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text((Config.labels[session.config.transcriptionBackend] ?? "").localized).font(
-                            .system(size: 12, weight: .semibold))
-                        Text(
-                            session.config.postProcessBackend == "none"
-                                ? "Speech recognition".localized
-                                : "→ " + (Config.labels[session.config.postProcessBackend] ?? "").localized
-                        ).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                }.padding(.horizontal, 9).frame(height: 42).contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(session.config.mode.displayName).font(.system(size: 12, weight: .semibold))
+                    Text(pipelineSummary)
+                    Text(shortcutSummary)
+                }
+                .font(.caption).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(.secondary).padding(8)
+                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
             }.buttonStyle(.plain)
+                .help([session.config.mode.displayName, pipelineSummary, shortcutSummary].joined(separator: "\n"))
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("v\(version)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.leading, 8).padding(.top, 3)
+            }
         }.padding(.horizontal, 13).padding(.top, 52).padding(.bottom, 21)
     }
+    private var pipelineSummary: String {
+        let config = session.config
+        let backends = [config.transcriptionBackend, config.postProcessBackend].filter { $0 != "none" }
+            .map { (Config.labels[$0] ?? $0).localized }.joined(separator: " → ")
+        return backends + " · " + (Config.labels[config.language] ?? config.language).localized
+    }
+
+    private var shortcutSummary: String {
+        session.config.dictationShortcuts.filter { $0.key != "none" }.map(\.display).joined(separator: " · ")
+    }
+
     private var controls: some View {
         HStack(spacing: 20) {
             option("Mode", session.config.mode.symbol) {

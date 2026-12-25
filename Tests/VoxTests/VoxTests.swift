@@ -117,6 +117,19 @@ final class VoxTests: XCTestCase {
         XCTAssertThrowsError(try c.set("language", "invalid"))
         XCTAssertThrowsError(try c.set("auto-paste", "maybe"))
     }
+    func testMenuBarIconDefaultsOnAndCanBeDisabled() throws {
+        let legacy = try store.configure { $0.language = "sv" }
+        XCTAssertNil(legacy.menuBarIcon)
+        XCTAssertTrue(try store.config().showsMenuBarIcon)
+
+        try store.configure { try $0.set("menu-bar-icon", "off") }
+        let disabled = try store.config()
+        XCTAssertFalse(disabled.showsMenuBarIcon)
+        XCTAssertEqual(disabled.language, "sv")
+
+        try store.configure { $0.showsMenuBarIcon = true }
+        XCTAssertTrue(try store.config().showsMenuBarIcon)
+    }
     func testEmptyKeyInputCannotClearKeychain() throws {
         XCTAssertThrowsError(try CLI.keyValue("-") { nil })
         XCTAssertThrowsError(try CLI.keyValue("-") { "" })
@@ -239,6 +252,7 @@ final class VoxTests: XCTestCase {
         XCTAssertEqual(out.usage.totalTokens, 32)
         XCTAssertEqual(out.usage.audioInputTokens, 10)
         XCTAssertEqual(out.usage.textInputTokens, 12)
+        XCTAssertEqual(out.usage.billing, Billing(path: .meteredAPI, provider: "openai"))
         c.openaiModel = "gpt-4o-transcribe-diarize"
         _ = try await WebService(config: c, session: Mock.session, key: { _ in "test" }).openAI(file, duration: 1)
     }
@@ -249,9 +263,11 @@ final class VoxTests: XCTestCase {
         XCTAssertEqual(audio.usage.audioInputTokens, 4)
         XCTAssertEqual(audio.usage.outputTokens, 5)
         XCTAssertEqual(audio.usage.totalTokens, 13)
+        XCTAssertEqual(audio.usage.billing, Billing(path: .meteredAPI, provider: "gemini"))
         let text = try await service.gemini("text")
         XCTAssertEqual(text.text, "clean")
         XCTAssertEqual(text.usage.audioSeconds, 0)
+        XCTAssertEqual(text.usage.billing, Billing(path: .meteredAPI, provider: "gemini"))
     }
     func testIncompleteGeminiResponseIsRejected() async throws {
         let service = WebService(config: Config(), session: Mock.session, key: { _ in "test" })
