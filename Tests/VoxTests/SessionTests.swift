@@ -264,6 +264,25 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(s.phase, "Idle")
         XCTAssertEqual(s.message, "Cancelled")
     }
+    @MainActor func testCancelDuringAuthorizationCannotStartLateRecording() async throws {
+        var pending: CheckedContinuation<Bool, Never>?
+        let microphone = Microphone(
+            authorize: { await withCheckedContinuation { pending = $0 } },
+            make: { _ in
+                XCTFail("Cancelled permission request started a recorder")
+                throw VoxError("Unexpected capture")
+            })
+        let s = Session(store: Store(root: root), microphone: microphone)
+        try s.start()
+        for _ in 0..<100 where pending == nil { await Task.yield() }
+        let response = try XCTUnwrap(pending)
+        s.cancel()
+        response.resume(returning: true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(s.active)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.store.runtime.path))
+    }
+
     @MainActor func testDeniedMic() async throws {
         let s = try session(authorized: false)
         try s.start()

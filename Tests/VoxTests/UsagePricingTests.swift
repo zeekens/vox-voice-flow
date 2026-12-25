@@ -172,6 +172,27 @@ final class UsagePricingTests: XCTestCase {
         XCTAssertEqual(UsagePeriod.today.report(ledger, now: now, calendar: calendar).total.requests, 0)
     }
 
+    @MainActor func testUsageCacheFollowsTimeAndLedgerChangesAndAcceptsLegacyDates() throws {
+        let session = Session()
+        let speech = call("openai", "whisper-1", .meteredAPI, duration: 60, date: now)
+        session.ledger.append(entry([speech]))
+        XCTAssertEqual(session.ledger.usageEvents?.first?.timestampUtcMs, Int64(now.timeIntervalSince1970 * 1000))
+        XCTAssertEqual(session.usageReport(.today, now: now).total.requests, 1)
+        XCTAssertEqual(session.usageReport(.today, now: now.addingTimeInterval(86400)).total.requests, 0)
+        let week = now.addingTimeInterval(7 * 86400)
+        XCTAssertEqual(session.usageReport(.week, now: week).total.requests, 1)
+        XCTAssertEqual(session.usageReport(.week, now: week.addingTimeInterval(1)).total.requests, 0)
+        var legacy = try XCTUnwrap(try CLI.encoded(session.ledger) as? JSON)
+        legacy["usageEvents"] = try CLI.encoded([speech])
+        let old = try JSONDecoder().decode(Ledger.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(old.usageEvents?.first?.timestampUtcMs)
+        XCTAssertEqual(UsagePeriod.today.report(old, now: now).total.requests, 1)
+        session.ledger.resetUsage()
+        XCTAssertEqual(session.usageReport(.today, now: now).total.requests, 0)
+        session.ledger.append(entry([speech, speech]))
+        XCTAssertEqual(session.usageReport(.today, now: now).total.requests, 2)
+    }
+
     func testHourlyBasisExcludesIdleTimeAndOtherBillingPaths() throws {
         let model = "gpt-4o-mini-transcribe"
         let billing = Billing(path: .meteredAPI, provider: "openai")

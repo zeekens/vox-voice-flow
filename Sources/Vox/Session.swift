@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Network
 import SwiftUI
 import UserNotifications
 
@@ -33,6 +34,12 @@ enum Page: String, CaseIterable, Identifiable {
         set {
             guard newValue != settings else { return }
             do {
+                // Allow temporarily empty fields while editing. Validate again at the
+                // service boundary for legacy preferences and worker requests.
+                for path in [\Config.openaiModel, \.geminiModel, \.agyModel, \.codexModel]
+                where settings[keyPath: path] != newValue[keyPath: path] {
+                    _ = try ModelID.checked(newValue[keyPath: path], allowEmpty: true)
+                }
                 settings = try store.saveChanges(from: settings, to: newValue)
             } catch { report(error.localizedDescription, error: true) }
         }
@@ -58,7 +65,26 @@ enum Page: String, CaseIterable, Identifiable {
             }
         }
     }
-    @Published var ledger = Ledger() { didSet { refreshHistory() } }
+    @Published var ledger = Ledger() {
+        didSet {
+            usageReports.removeAll()
+            refreshHistory()
+        }
+    }
+    private var usageReports = [UsagePeriod: (start: Date?, report: UsageReport)]()
+
+    // Audio meter updates redraw the sidebar up to 20 times per second.
+    // Rebuild usage rows only after a ledger change or a new time boundary.
+    func usageReport(_ period: UsagePeriod, now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
+        // Events are stamped from whole-second ISO dates.
+        let start = period.cutoff(now: now, calendar: calendar).map {
+            Date(timeIntervalSince1970: $0.timeIntervalSince1970.rounded(.up))
+        }
+        if let cached = usageReports[period], cached.start == start { return cached.report }
+        let result = period.report(ledger, now: now, calendar: calendar)
+        usageReports[period] = (start, result)
+        return result
+    }
     @Published var historyQuery = "" { didSet { refreshHistory() } }
     private(set) var visibleHistory = [Entry]()
     @Published var selected: String? {
@@ -83,6 +109,7 @@ enum Page: String, CaseIterable, Identifiable {
     let micDevice: Microphone
     var deliverText: (String, NSRunningApplication?) async throws -> Delivery.Outcome = Delivery.send
     private var warmup: LocalSpeech.Warmup?
+    private var preconnections = [NWConnection]()
     init(store: Store = .main, microphone: Microphone = Microphone()) {
         self.store = store
         self.micDevice = microphone
@@ -138,7 +165,7 @@ enum Page: String, CaseIterable, Identifiable {
     }
     func report(_ value: String, error: Bool = false) {
         notice?.cancel()
-        message = value
+        message = error ? Diagnostic.redact(value) : value
         isError = error
         if !error {
             notice = Task {
@@ -157,7 +184,8 @@ enum Page: String, CaseIterable, Identifiable {
         let access = CGPreflightPostEventAccess()
         let input = CGPreflightListenEventAccess()
         let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
-        let refreshKeys = input != inputMonitoring
+        let refreshKeys =
+            input != inputMonitoring
             || (access != pasteAllowed && Config.mouseKeys.contains(config.toggleHotkey))
         if access != pasteAllowed { pasteAllowed = access }
         if microphone != mic { mic = microphone }
@@ -300,6 +328,7 @@ enum Page: String, CaseIterable, Identifiable {
                 elapsed = 0
                 phase = "Listening"
                 signal(phase)
+                preconnections = WebService.preconnect(snapshot)
                 if snapshot.transcriptionBackend == "apple" { warmup = LocalSpeech.warm(snapshot) }
                 if snapshot.transcriptionBackend == "agy" || snapshot.postProcessBackend == "agy" {
                     let model = snapshot.agyModel
@@ -405,6 +434,8 @@ enum Page: String, CaseIterable, Identifiable {
         report("Cancelled")
     }
     private func finish() {
+        for connection in preconnections { connection.cancel() }
+        preconnections.removeAll()
         warmup?.cancel()
         warmup = nil
         meter?.cancel()

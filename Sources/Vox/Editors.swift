@@ -165,7 +165,7 @@ struct UsageView: View {
     @State private var reset = false
     @State private var period = UsagePeriod.all
     var body: some View {
-        let report = period.report(session.ledger)
+        let report = session.usageReport(period)
         let t = report.total
         let cost = report.cost
         ScrollView {
@@ -200,7 +200,8 @@ struct UsageView: View {
                     ContentUnavailableView(
                         period == .all ? "No requests yet" : "No requests in this period",
                         systemImage: "chart.bar",
-                        description: Text(period == .all ? "Run a dictation to see model usage." : "Choose another period."))
+                        description: Text(
+                            period == .all ? "Run a dictation to see model usage." : "Choose another period."))
                 }
                 ForEach(report.models) { row in
                     let u = row.usage

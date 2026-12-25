@@ -1,6 +1,7 @@
 import Foundation
+import Synchronization
 
-// Same Probe rate catalog as Windows 0.4.2. Values are estimates in USD.
+// Same Probe rate catalog as Windows 0.5.0. Values are estimates in USD.
 struct ModelPricing {
     var text: Double?
     var audio: Double?
@@ -59,8 +60,27 @@ struct ModelPricing {
         "gpt-5.4": .init(text: 2.5, cachedText: 0.25, output: 15),
     ]
 
+    private struct RateKey: Hashable {
+        let provider: String
+        let model: String
+    }
+    private static let rates = Mutex<[RateKey: ModelPricing?]>([:])
+
+    // Keep repeated dated aliases and unknown IDs off the regex path.
     static func lookup(_ provider: String?, _ name: String) -> ModelPricing? {
+        guard let provider else { return nil }
         let model = name.trimmed.lowercased()
+        let key = RateKey(provider: provider, model: model)
+        if let hit = rates.withLock({ $0[key] }) { return hit }
+        let price = resolve(provider, model)
+        rates.withLock { cache in
+            if cache.count >= 256 { cache.removeAll(keepingCapacity: true) }
+            cache.updateValue(price, forKey: key)
+        }
+        return price
+    }
+
+    private static func resolve(_ provider: String, _ model: String) -> ModelPricing? {
         switch provider {
         case "gemini":
             if let exact = gemini[geminiAliases[model] ?? model] { return exact }

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 typealias JSON = [String: Any]
 extension Dictionary where Key == String, Value == Any {
@@ -24,11 +25,14 @@ extension Usage {
         item.totalTokens = data.count("total_tokens", "totalTokenCount", "total_token_count", "totalTokens")
         if item.totalTokens == 0 { item.totalTokens = item.inputTokens + item.outputTokens }
         let details = data.object("input_token_details")
-        item.audioInputTokens = (details["audio_tokens"] ?? data["audio_tokens"] ?? data["audioInputTokens"]) as? Int ?? 0
+        item.audioInputTokens =
+            (details["audio_tokens"] ?? data["audio_tokens"] ?? data["audioInputTokens"]) as? Int ?? 0
         item.textInputTokens = (details["text_tokens"] ?? data["text_tokens"] ?? data["textInputTokens"]) as? Int ?? 0
-        item.cachedInputTokens = (details["cached_tokens"] as? Int) ?? data.count(
-            "cached_input_tokens", "cached_tokens", "cachedInputTokens", "cachedContentTokenCount",
-            "cached_content_token_count")
+        item.cachedInputTokens =
+            (details["cached_tokens"] as? Int)
+            ?? data.count(
+                "cached_input_tokens", "cached_tokens", "cachedInputTokens", "cachedContentTokenCount",
+                "cached_content_token_count")
         for part in data.objects("promptTokensDetails") + data.objects("prompt_tokens_details") {
             if part.string("modality") == "AUDIO" { item.audioInputTokens += part.count("tokenCount", "token_count") }
             if part.string("modality") == "TEXT" { item.textInputTokens += part.count("tokenCount", "token_count") }
@@ -58,7 +62,15 @@ struct WebService {
         }
     }
 
-    static let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    static let session: URLSession = {
+        let options = URLSessionConfiguration.ephemeral
+        options.urlCredentialStorage = nil
+        options.httpCookieStorage = nil
+        options.urlCache = nil
+        return URLSession(configuration: options)
+    }()
+    static let maxReplyBytes = 10 * 1024 * 1024
+    static let maxOpenAIAudioBytes = 25 * 1024 * 1024
     static let gemini = "https://generativelanguage.googleapis.com/v1beta/models"
     var config: Config
     var session = Self.session
@@ -68,7 +80,7 @@ struct WebService {
     static func endpoint(_ path: String, models: Bool = false) throws -> URL {
         guard var parts = URLComponents(string: path.trimmed), let host = parts.host, !host.isEmpty,
             parts.user == nil, parts.password == nil, parts.fragment == nil,
-            parts.scheme == "https" || (parts.scheme == "http" && ["127.0.0.1", "localhost", "[::1]"].contains(host))
+            parts.scheme?.lowercased() == "https" || (parts.scheme?.lowercased() == "http" && isLoopback(host))
         else { throw VoxError("Use an HTTPS transcription URL or an HTTP loopback server.") }
         if models {
             var route = parts.path
@@ -84,6 +96,46 @@ struct WebService {
         }
         guard let url = parts.url else { throw VoxError("Invalid service URL.") }
         return url
+    }
+
+    private static func isLoopback(_ host: String) -> Bool {
+        if host.lowercased() == "localhost" { return true }
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 { return UInt32(bigEndian: ipv4.s_addr) >> 24 == 127 }
+        var ipv6 = in6_addr()
+        let literal = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return inet_pton(AF_INET6, literal, &ipv6) == 1
+            && withUnsafeBytes(of: ipv6) { $0.dropLast().allSatisfy { $0 == 0 } && $0.last == 1 }
+    }
+
+    // Only warm the hosts selected for this recording. No HTTP request,
+    // credential, prompt or audio is sent during the TLS handshake.
+    static func warmupDestinations(_ config: Config) -> [URL] {
+        var endpoints = [String]()
+        if config.transcriptionBackend == "openai" { endpoints.append(config.openaiBaseUrl) }
+        if config.transcriptionBackend == "gemini" || config.postProcessBackend == "gemini" {
+            endpoints.append(gemini)
+        }
+        return endpoints.compactMap { try? endpoint($0) }.filter { $0.scheme?.lowercased() == "https" }
+    }
+
+    static func preconnect(_ config: Config) -> [NWConnection] {
+        warmupDestinations(config).compactMap { url in
+            guard let host = url.host(percentEncoded: false), let port = UInt16(exactly: url.port ?? 443),
+                let service = NWEndpoint.Port(rawValue: port), port != 0
+            else { return nil }
+            let connection = NWConnection(host: NWEndpoint.Host(host), port: service, using: .tls)
+            connection.stateUpdateHandler = { [weak connection] state in
+                switch state {
+                case .ready, .failed, .waiting: connection?.cancel()
+                default: break
+                }
+            }
+            let queue = DispatchQueue.global(qos: .utility)
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 4) { [weak connection] in connection?.cancel() }
+            return connection
+        }
     }
 
     func apiKey(_ provider: String) throws -> String {
@@ -109,15 +161,42 @@ struct WebService {
             req.httpBody = body
         }
         try Task.checkCancellation()
-        let (data, reply) = try await session.data(for: req)
+        do {
+            let data = try await response(req, provider: provider)
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? JSON else {
+                throw VoxError("Unexpected \(provider) response.")
+            }
+            return json
+        } catch let error as HTTPFailure {
+            throw error
+        } catch let error as URLError {
+            try Task.checkCancellation()
+            // Drop URLSession's failing URL and request metadata. A network
+            // outage still counts as unavailable rather than a model rejection.
+            throw URLError(error.code)
+        } catch {
+            try Task.checkCancellation()
+            throw VoxError(Diagnostic.redact(error.localizedDescription, secrets: [token]))
+        }
+    }
+
+    // Count each decoded byte once, even for compressed or chunked responses.
+    // URLSession.data(for:) would buffer the full body before we could enforce a limit.
+    func response(_ request: URLRequest, provider: String, limit: Int = maxReplyBytes) async throws -> Data {
+        let (bytes, reply) = try await session.bytes(for: request, delegate: NoRedirect())
+        defer { bytes.task.cancel() }
         guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (reply as? HTTPURLResponse)?.statusCode ?? 0
-            throw HTTPFailure(provider: provider, status: code)
+            throw HTTPFailure(provider: provider, status: (reply as? HTTPURLResponse)?.statusCode ?? 0)
         }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? JSON else {
-            throw VoxError("Unexpected \(provider) response.")
+        let oversized = VoxError("The \(provider) response is too large.")
+        guard reply.expectedContentLength <= limit else { throw oversized }
+        var data = Data()
+        if reply.expectedContentLength > 0 { data.reserveCapacity(Int(reply.expectedContentLength)) }
+        for try await byte in bytes {
+            guard data.count < limit else { throw oversized }
+            data.append(byte)
         }
-        return json
+        return data
     }
 
     func catalog(_ provider: String) async throws -> JSON {
@@ -167,14 +246,29 @@ struct WebService {
             && (heard == terms || (heard.count >= min(3, terms.count) && heard.allSatisfy(known.contains)))
     }
 
+    private static func upload(_ file: URL, limit: Int, provider: String) throws -> Data {
+        let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard info.isRegularFile == true, let size = info.fileSize, size <= limit else {
+            throw VoxError("Audio exceeds \(provider)’s upload limit.")
+        }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: size + 1), data.count == size else {
+            throw VoxError("The audio file changed during upload preparation.")
+        }
+        return data
+    }
+
     func openAI(_ file: URL, duration: Double) async throws -> Output {
+        let model = try ModelID.checked(config.openaiModel)
+        let endpoint = try Self.endpoint(config.openaiBaseUrl)
+        let audio = try Self.upload(file, limit: Self.maxOpenAIAudioBytes, provider: "OpenAI")
         let boundary = UUID().uuidString
         var body = Data()
         func append(_ s: String) { body.append(contentsOf: s.utf8) }
         func field(_ key: String, _ value: String) {
             append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
         }
-        let model = config.openaiModel.trimmed
         field("model", model)
         field("response_format", "json")
         if config.language != "auto" { field("language", config.language) }
@@ -185,16 +279,17 @@ struct WebService {
         append(
             "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.\(ext)\"\r\nContent-Type: \(Self.mime(file))\r\n\r\n"
         )
-        body.append(try Data(contentsOf: file, options: .mappedIfSafe))
+        body.append(audio)
         append("\r\n--\(boundary)--\r\n")
         let json = try await request(
-            "openai", url: Self.endpoint(config.openaiBaseUrl), body: body,
+            "openai", url: endpoint, body: body,
             type: "multipart/form-data; boundary=\(boundary)")
         let text = json.string("text")
         if Self.echo(text, hints: hints) { throw VoxError.silent }
         let reportedDuration = json["duration"] as? Double ?? 0
         var usage = Usage.tokens(
-            json.object("usage"), backend: "openai", model: model, duration: reportedDuration > 0 ? reportedDuration : duration)
+            json.object("usage"), backend: "openai", model: model,
+            duration: reportedDuration > 0 ? reportedDuration : duration)
         usage.billing = Billing.forBackend("openai", config: config)
         return Output(text: text, usage: usage)
     }
@@ -202,11 +297,10 @@ struct WebService {
     func gemini(_ prompt: String, file: URL? = nil, duration: Double = 0) async throws -> Output {
         var parts: [JSON] = [["text": prompt]]
         if let file {
-            let audio = try Data(contentsOf: file, options: .mappedIfSafe)
-            guard audio.count < 15_000_000 else { throw VoxError("Audio exceeds Gemini’s inline upload limit.") }
+            let audio = try Self.upload(file, limit: 14_999_999, provider: "Gemini")
             parts.append(["inlineData": ["mimeType": Self.mime(file), "data": audio.base64EncodedString()]])
         }
-        let model = config.geminiModel.trimmed
+        let model = try ModelID.checked(config.geminiModel)
         guard !model.isEmpty, model.allSatisfy({ $0.isLetter || $0.isNumber || "-._".contains($0) }) else {
             throw VoxError("Invalid Gemini model.")
         }

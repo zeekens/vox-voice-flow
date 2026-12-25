@@ -37,6 +37,12 @@ struct ShortcutPress {
         return shortcut.isModifier ? .toggle : nil
     }
 
+    // A missed up edge ends a hold but must never invent a modifier tap.
+    mutating func recoverRelease() -> Action? {
+        defer { current = nil }
+        return current?.mode == .hold ? .endHold : nil
+    }
+
     mutating func reset() -> Action? {
         defer { current = nil }
         return current?.mode == .hold ? .cancelHold : nil

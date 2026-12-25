@@ -68,8 +68,7 @@ struct ModelProbe {
         // Match a whole component so names such as "flash-production" still work.
         let parts = components(name)
         let excluded: Set<Substring> = ["pro", "live", "realtime", "tts", "embedding", "image", "audio", "streaming"]
-        guard !name.isEmpty, name.count <= 200,
-            name.allSatisfy({ $0.isLetter || $0.isNumber || "-._/:".contains($0) }),
+        guard ModelID.valid(name),
             parts.isDisjoint(with: excluded), components(item.string("baseModelId")).isDisjoint(with: excluded)
         else { return nil }
 

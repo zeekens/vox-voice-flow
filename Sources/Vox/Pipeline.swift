@@ -62,7 +62,8 @@ struct Pipeline {
                 let candidate = try await LocalSpeech.recognize(file, config: c, warmup: warmup)
                 result = Output(
                     text: candidate.text,
-                    usage: Usage(backend: "apple", model: "Dictation · \(candidate.language)", audioSeconds: duration,
+                    usage: Usage(
+                        backend: "apple", model: "Dictation · \(candidate.language)", audioSeconds: duration,
                         billing: Billing(path: .local)))
             case "openai", "gemini":
                 let upload = (try? Audio.compact(file, in: dir, provider: c.transcriptionBackend)) ?? file
@@ -114,7 +115,7 @@ struct Pipeline {
             } catch {
                 try Task.checkCancellation()
                 // Preserve paid recognition results for a text-only retry.
-                entry.error = error.localizedDescription
+                entry.error = Diagnostic.redact(error.localizedDescription)
                 return entry
             }
         }

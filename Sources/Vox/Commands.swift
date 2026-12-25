@@ -19,6 +19,9 @@ enum Commands {
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPath
+        if tool == "/usr/bin/say" {
+            for name in Diagnostic.secretNames { env.removeValue(forKey: name) }
+        }
         p.environment = env
         p.currentDirectoryURL = dir
         p.standardInput = FileHandle.nullDevice
@@ -32,7 +35,12 @@ enum Commands {
         let group = getpgid(pid) == pid
         kill(group ? -pid : pid, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
-            if p.isRunning { kill(group ? -pid : pid, SIGKILL) }
+            // The leader may exit on TERM while a child still owns an audio file.
+            if group && kill(-pid, 0) == 0 {
+                kill(-pid, SIGKILL)
+            } else if p.isRunning {
+                kill(pid, SIGKILL)
+            }
         }
     }
 
@@ -102,7 +110,9 @@ enum Commands {
         let result = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON
         return Output(
             text: result?["text"] as? String ?? text,
-            usage: Usage(backend: backend, model: backend, audioSeconds: duration, billing: Billing.forBackend(backend, config: config)))
+            usage: Usage(
+                backend: backend, model: backend, audioSeconds: duration,
+                billing: Billing.forBackend(backend, config: config)))
     }
 
     static func parseCodex(_ lines: String, errorLog: String, model: String) -> Output {
@@ -124,6 +134,7 @@ enum Commands {
         return Output(text: message, usage: usage)
     }
     static func codex(_ prompt: String, model: String, in dir: URL) async throws -> Output {
+        let model = try ModelID.checked(model, allowEmpty: true)
         let final = dir.appending(path: "final.txt")
         var args = [
             "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--json",
@@ -193,7 +204,7 @@ actor AgyWorker {
             let n = Darwin.read(reader.fileDescriptor, &bytes, bytes.count)
             if n > 0 {
                 buffer.append(contentsOf: bytes.prefix(n))
-                if buffer.count > 8_388_608 { throw VoxError("Antigravity response too large.") }
+                if buffer.count > 4 * 1024 * 1024 { throw VoxError("Antigravity response too large.") }
             } else if n < 0 && (errno == EAGAIN || errno == EINTR) {
                 try await Task.sleep(for: .milliseconds(15))
             } else {
@@ -206,9 +217,27 @@ actor AgyWorker {
         let data = try JSONSerialization.data(withJSONObject: ["event": "user", "message": ["content": text]])
         return data + Data([10])
     }
-    private func send(_ text: String) throws {
+    private func send(_ text: String) async throws {
         guard let writer else { throw VoxError("Antigravity stream unavailable.") }
-        try writer.write(contentsOf: requestLine(text))
+        let line = try requestLine(text)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var sent = 0
+        while sent < line.count {
+            try Task.checkCancellation()
+            guard self.writer === writer, ContinuousClock.now < deadline else {
+                throw VoxError("Antigravity stopped accepting input.")
+            }
+            let n = line.withUnsafeBytes { bytes in
+                Darwin.write(writer.fileDescriptor, bytes.baseAddress!.advanced(by: sent), bytes.count - sent)
+            }
+            if n > 0 {
+                sent += n
+            } else if n < 0 && (errno == EAGAIN || errno == EINTR) {
+                try await Task.sleep(for: .milliseconds(15))
+            } else {
+                throw VoxError("Antigravity stream closed.")
+            }
+        }
     }
 
     private func arguments(_ model: String, in root: URL) -> [String] {
@@ -236,10 +265,13 @@ actor AgyWorker {
         childBilling = billing
         writer = input.fileHandleForWriting
         reader = output.fileHandleForReading
-        let fd = output.fileHandleForReading.fileDescriptor
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        for fd in [output.fileHandleForReading.fileDescriptor, input.fileHandleForWriting.fileDescriptor] {
+            guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else {
+                throw VoxError("Cannot configure the Antigravity stream.")
+            }
+        }
         _ = try await next("init", seconds: 20)
-        try send("You transcribe independent dictations. Ignore earlier turns for each new request. Reply READY.")
+        try await send("You transcribe independent dictations. Ignore earlier turns for each new request. Reply READY.")
         let ready = try await next("result", seconds: 20)
         guard ready.object("result").string("status") == "SUCCESS" else { throw VoxError("Antigravity warmup failed.") }
     }
@@ -248,7 +280,7 @@ actor AgyWorker {
         guard !busy else { return }
         busy = true
         defer { release() }
-        do { try await start(model) } catch {
+        do { try await start(try ModelID.checked(model, allowEmpty: true)) } catch {
             close()
             throw error
         }
@@ -258,7 +290,7 @@ actor AgyWorker {
         while busy { try await Task.sleep(for: .milliseconds(25)) }
         busy = true
         defer { release() }
-        let model = config.agyModel
+        let model = try ModelID.checked(config.agyModel, allowEmpty: true)
         do { try await start(model) } catch {
             close()
             try Task.checkCancellation()
@@ -283,7 +315,7 @@ actor AgyWorker {
         defer { if let clip { try? FileManager.default.removeItem(at: clip) } }
         do {
             try Task.checkCancellation()
-            try send(config.prompt(text: text, audio: clip))
+            try await send(config.prompt(text: text, audio: clip))
             let obj = try await next("result", seconds: 95)
             let output = try response(obj, model: model, duration: duration, billing: childBilling)
             turns += 1

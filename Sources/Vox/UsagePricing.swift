@@ -14,7 +14,7 @@ enum UsagePeriod: String, CaseIterable {
         }
     }
 
-    private func cutoff(now: Date, calendar: Calendar) -> Date? {
+    func cutoff(now: Date, calendar: Calendar) -> Date? {
         switch self {
         case .all: nil
         case .today: calendar.startOfDay(for: now)
@@ -24,8 +24,7 @@ enum UsagePeriod: String, CaseIterable {
     }
 
     func report(_ ledger: Ledger, now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
-        let start = cutoff(now: now, calendar: calendar)
-        let dates = ISO8601DateFormatter()
+        let start = cutoff(now: now, calendar: calendar).map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.up)) }
         var models = [String: ModelUsage]()
         var tracked = [UsageKey: Usage]()
 
@@ -37,7 +36,13 @@ enum UsagePeriod: String, CaseIterable {
 
         for event in ledger.usageEvents ?? [] {
             if let start {
-                guard let date = dates.date(from: event.lastUsed), date >= start else { continue }
+                // Older ledgers have only the ISO 8601 date.
+                let timestamp =
+                    event.timestampUtcMs
+                    ?? (try? Date(event.lastUsed, strategy: .iso8601)).map {
+                        Int64($0.timeIntervalSince1970 * 1000)
+                    }
+                guard let timestamp, timestamp >= start else { continue }
             } else {
                 tracked[UsageKey(event), default: .empty].add(event)
             }

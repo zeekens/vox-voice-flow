@@ -22,9 +22,19 @@ struct Store {
     static func prepare(_ dir: URL) throws {
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // A pre-existing directory may ignore the attributes above. Never
+        // change permissions on a shared location supplied via VOX_*_DIR.
+        let fd = open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw VoxError("Could not open the private Vox directory.") }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            throw VoxError("Use a private Vox directory owned by this user with permissions 0700.")
+        }
     }
 
     func scratch() throws -> URL {
+        try Store.prepare(runtime)
         let url = runtime.appending(path: UUID().uuidString)
         try Store.prepare(url)
         return url
@@ -90,6 +100,27 @@ struct Store {
     }
     @discardableResult func record(_ edit: (inout Ledger) -> Void) throws -> Ledger {
         try update(ledgerFile, or: Ledger(), edit)
+    }
+}
+
+enum Diagnostic {
+    static let secretNames = ["OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CODEX_API_KEY", "AGY_API_KEY"]
+
+    // Apply only to diagnostics. Never modify a user's actual transcript.
+    static func redact(_ message: String, secrets: [String] = []) -> String {
+        var safe = message
+        let env = ProcessInfo.processInfo.environment
+        for key in secrets + secretNames.compactMap({ env[$0] }) where key.count >= 6 {
+            safe = safe.replacingOccurrences(of: key, with: "[REDACTED]")
+        }
+        for (pattern, replacement) in [
+            (#"(?i)(\bBearer\s+)[^\s"'&,]+"#, "$1[REDACTED]"),
+            (#"\b(?:sk-[a-zA-Z0-9_-]{8,}|AIza[a-zA-Z0-9_-]{16,})"#, "[REDACTED]"),
+            (#"(?i)([?&](?:key|api[_-]?key|access_token)=)[^&\s"'#]+"#, "$1[REDACTED]"),
+        ] {
+            safe = safe.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
+        return safe
     }
 }
 

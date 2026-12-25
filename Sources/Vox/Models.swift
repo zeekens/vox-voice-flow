@@ -75,6 +75,21 @@ struct Rule: Codable, Equatable {
     }
 }
 
+enum ModelID {
+    // All four providers accept bare IDs. CLI defaults may also be empty.
+    static func valid(_ value: String, allowEmpty: Bool = false) -> Bool {
+        if value.isEmpty { return allowEmpty }
+        return value.utf8.count <= 128
+            && value.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._:/@-]*\z"#, options: .regularExpression) != nil
+    }
+
+    static func checked(_ input: String, allowEmpty: Bool = false) throws -> String {
+        let value = input.trimmed
+        guard valid(value, allowEmpty: allowEmpty) else { throw VoxError("Invalid model ID.") }
+        return value
+    }
+}
+
 struct Config: Codable, Equatable {
     static let speech = ["apple", "openai", "gemini", "agy", "superwhisper", "custom"]
     static let post = ["none", "apple", "gemini", "agy", "codex"]
@@ -173,7 +188,12 @@ struct Config: Codable, Equatable {
             lines.append("Transcribe the audio. If unintelligible or silent, return exactly [no speech].")
         }
         lines.append("Return only the resulting text without commentary, enclosing quotes or code fences.")
-        if let text { lines.append("<transcript>\n\(text)\n</transcript>") }
+        if let text {
+            let safe = text.replacingOccurrences(
+                of: #"</\s*transcript\s*>"#, with: NSRegularExpression.escapedTemplate(for: #"<\/transcript>"#),
+                options: [.regularExpression, .caseInsensitive])
+            lines.append("<transcript>\n\(safe)\n</transcript>")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -201,11 +221,13 @@ struct Config: Codable, Equatable {
         case "post": postProcessBackend = try option(Self.post)
         case "mode": activeModeId = try option(modes.map(\.id))
         case "language": language = try option(Self.languages)
-        case "agy-model": agyModel = v
-        case "codex-model": codexModel = v
-        case "gemini-model": geminiModel = v
-        case "openai-model": openaiModel = v
-        case "openai-url": openaiBaseUrl = v
+        case "agy-model": agyModel = try ModelID.checked(v, allowEmpty: true)
+        case "codex-model": codexModel = try ModelID.checked(v, allowEmpty: true)
+        case "gemini-model": geminiModel = try ModelID.checked(v)
+        case "openai-model": openaiModel = try ModelID.checked(v)
+        case "openai-url":
+            _ = try WebService.endpoint(v)
+            openaiBaseUrl = v
         case "custom-stt-command", "custom": customSttCommand = v
         case "glow": borderGlow = try flag()
         case "glow-intensity": glowIntensity = try number(0.1...1, percent: 1)
@@ -267,6 +289,7 @@ struct Usage: Codable, Identifiable, Equatable {
     var latencyMs: Int?
     var isAudio: Bool { stage.map { $0 == .transcription } ?? (audioSeconds > 0 || audioInputTokens > 0) }
     var lastUsed = Date().ISO8601Format()
+    var timestampUtcMs: Int64?
     var id: String { backend + "/" + model }
     mutating func add(_ u: Usage) {
         requests += u.requests
@@ -318,7 +341,12 @@ struct Ledger: Codable {
         }
         if !entry.usages.isEmpty {
             if usageEvents == nil { usageEvents = [] }
-            usageEvents?.append(contentsOf: entry.usages)
+            for var event in entry.usages {
+                if event.timestampUtcMs == nil, let date = try? Date(event.lastUsed, strategy: .iso8601) {
+                    event.timestampUtcMs = Int64(date.timeIntervalSince1970 * 1000)
+                }
+                usageEvents?.append(event)
+            }
             let excess = (usageEvents?.count ?? 0) - 5000
             if excess > 0 { usageEvents?.removeFirst(excess) }
         }

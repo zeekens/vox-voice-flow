@@ -37,7 +37,7 @@ enum Audio {
     // Encode longer PCM clips using Core Audio. No subprocess, decoded audio stays bounded.
     static func compact(_ file: URL, in dir: URL, provider: String) throws -> URL {
         guard ["openai", "gemini"].contains(provider), file.pathExtension.lowercased() == "wav",
-            (try file.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0 > 96000
+            (try file.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0 > 192_000
         else { return file }
         let input = try AVAudioFile(forReading: file)
         let format = input.processingFormat

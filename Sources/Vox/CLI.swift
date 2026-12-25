@@ -126,8 +126,10 @@ struct CLI {
             let invocation = URL(filePath: CommandLine.arguments[0]).resolvingSymlinksInPath()
             let app = invocation.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             let versionKey = "CFBundleShortVersionString"
-            let version = Bundle.main.object(forInfoDictionaryKey: versionKey) as? String
-                ?? (app.pathExtension == "app" ? Bundle(url: app)?.object(forInfoDictionaryKey: versionKey) as? String : nil)
+            let version =
+                Bundle.main.object(forInfoDictionaryKey: versionKey) as? String
+                ?? (app.pathExtension == "app"
+                    ? Bundle(url: app)?.object(forInfoDictionaryKey: versionKey) as? String : nil)
             print("Vox for Mac " + (version ?? "development build"))
         case "probe":
             guard args.count == 1, let provider = args.first, ["openai", "gemini"].contains(provider) else {
@@ -235,8 +237,10 @@ struct CLI {
                     "totalMeteredRequests": cost.metered, "totalMeteredPricedRequests": cost.priced,
                     "totalNonMeteredRequests": cost.nonMetered,
                 ],
-                (["\(total.totalTokens) tokens · \(total.requests) requests",
-                    "Estimated metered API spend (USD): \(cost.display)", cost.note]
+                ([
+                    "\(total.totalTokens) tokens · \(total.requests) requests",
+                    "Estimated metered API spend (USD): \(cost.display)", cost.note,
+                ]
                     + report.models.map {
                         "\($0.usage.model) [\($0.backendLabel)]  \($0.usage.totalTokens) tokens  \($0.cost.display)"
                     }).filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -299,9 +303,10 @@ enum VoxMain {
             await AgyWorker.shared.close()
         } catch {
             if args.contains("--json") {
-                print((try? CLI.stringify(["ok": false, "error": error.localizedDescription])) ?? "{}")
+                print(
+                    (try? CLI.stringify(["ok": false, "error": Diagnostic.redact(error.localizedDescription)])) ?? "{}")
             } else {
-                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                FileHandle.standardError.write(Data((Diagnostic.redact(error.localizedDescription) + "\n").utf8))
             }
             await AgyWorker.shared.close()
             exit(1)

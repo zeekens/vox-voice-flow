@@ -47,7 +47,7 @@ enum StormShader {
         }
 
         float2 spin(float2 p) { return float2(1.73f*p.x - 1.21f*p.y, 1.21f*p.x + 1.73f*p.y); }
-        float spark(float2 p, float t) {
+        float spark(float2 p, float t, bool fine) {
             float s = field(p, t);
             p = spin(p);
             s += 0.58f * field(p, t*1.36f);
@@ -55,18 +55,20 @@ enum StormShader {
             s += 0.32f * field(p, t*1.92f);
             p = spin(p);
             s += 0.185f * field(p, t*2.35f);
-            p = spin(p);
-            s += 0.094f * field(p, t*2.92f);
+            if (fine) s += 0.094f * field(spin(p), t*2.92f);
             return s;
         }
 
         // Fine white channel, saturated sheath and broad corona. Smooth the core
         // by its screen-space slope so diagonal forks survive Retina downsampling.
-        float3 arc(float signedDistance, float width, float power) {
+        float3 arc(float signedDistance, float width, float power, float aa) {
             float dist = abs(signedDistance);
-            float aa = clamp(fwidth(signedDistance)*0.48f, 0.23f, 2.0f);
             float core = 1 - smoothstep(max(0.0f, width-aa), width+aa, dist);
             return power * float3(core, exp2(-dist / (width*3)), exp2(-dist / (width*12)));
+        }
+
+        float3 arc(float signedDistance, float width, float power) {
+            return arc(signedDistance, width, power, clamp(fwidth(signedDistance)*0.48f, 0.23f, 2.0f));
         }
 
         fragment half4 stormFragment(float4 position [[position]],
@@ -103,8 +105,12 @@ enum StormShader {
             float phase = f.badge.w * 6.2831853f;
             float2 direction = normalize(centered/halfScreen);
             float sweep = dot(direction, float2(sin(phase), -cos(phase)));
-            float head = pow(saturate(0.5f + 0.5f*sweep), 14.0f);
-            float tail = pow(saturate(0.5f - 0.5f*sweep), 8.0f);
+            float2 orbit = saturate(0.5f + float2(0.5f,-0.5f)*sweep);
+            float2 squared = orbit*orbit;
+            float2 fourth = squared*squared;
+            float2 eighth = fourth*fourth;
+            float head = eighth.x*fourth.x*squared.x;
+            float tail = eighth.y;
             float2 q = p + float2(22,-12)*t;
             float slow = field(q/162, t*0.7f);
             float flare = smoothstep(0.02f,0.82f,field(p/114 + 23, t*1.55f));
@@ -116,8 +122,8 @@ enum StormShader {
             float2 warp = float2(slow,field(q/90-8.3f,t))*11;
             float2 a = (p+warp)/54;
             float2 b = (p-warp)/42 + 37;
-            float strand = spark(a,t*1.13f);
-            float guest = spark(b,t*1.39f);
+            float strand = spark(a,t*1.13f,true);
+            float guest = spark(b,t*1.39f,false);
             // Bend strong outward kinks back toward the glass at small insets.
             // Leave inward forks and the arc under the status pill unconstrained.
             float2 delta = float2(13.5f*strand,17.0f*guest)*scale*drift;
@@ -136,8 +142,11 @@ enum StormShader {
             float branch = arcA - scale*(34*distanceFromNode + 5*guest)*drift;
             float branchPower = (1-smoothstep(0.14f,0.89f,distanceFromNode)) * (0.15f+0.85f*flare)*forkVoiceGate;
             float3 tips = arc(branch,width*0.51f,energy*branchPower);
-            float twig = branch - scale*16*field(p/28+31,t*2)*drift;
-            tips += arc(twig,width*0.34f,energy*branchPower*forkGate*0.67f);
+            // Skip faint twigs. A fixed AA width avoids derivatives in divergent lanes.
+            if (branchPower*forkGate > 0.015f) {
+                float twig = branch - scale*16*field(p/28+31,t*2)*drift;
+                tips += arc(twig,width*0.34f,energy*branchPower*forkGate*0.67f,0.55f);
+            }
             float3 arch = arc(rim - scale*(3+6*guest),width*0.73f,energy*pocket*0.92f);
             float3 line = main+second+tips+arch;
 

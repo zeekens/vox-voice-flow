@@ -45,11 +45,21 @@ private final class VoxWindow: NSWindow {
             background = true
             NSApp.setActivationPolicy(.accessory)
         }
-        do { try server.start { [session] request in try await session.handle(request) } } catch {
-            if (try? IPC.request(["command": background ? "status" : "open"])) != nil {
+        do {
+            try server.start { [session] request in try await session.handle(request) }
+        } catch is IPC.AlreadyRunning {
+            // A simultaneous launch can acquire the lock just before listen().
+            // Never install a second set of shortcuts or a second menu bar item.
+            let command = background ? "status" : "open"
+            Task {
+                for _ in 0..<20 {
+                    if (try? IPC.request(["command": command], timeout: 1)) != nil { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
                 NSApp.terminate(nil)
-                return
             }
+            return
+        } catch {
             session.report(error.localizedDescription, error: true)
         }
         do { try session.reload() } catch { session.report(error.localizedDescription, error: true) }

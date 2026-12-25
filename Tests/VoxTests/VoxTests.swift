@@ -182,12 +182,16 @@ final class VoxTests: XCTestCase {
         XCTAssertTrue(try store.ledger().history.isEmpty)
     }
     func testNativeCompressionAndRMS() throws {
-        let file = try wav(seconds: 4)
-        XCTAssertEqual(try Audio.inspect(file), 4, accuracy: 0.01)
+        let short = try wav(seconds: 4)
+        for backend in ["gemini", "openai"] {
+            XCTAssertEqual(try Audio.compact(short, in: root, provider: backend), short)
+        }
+        let file = try wav(seconds: 8)
+        XCTAssertEqual(try Audio.inspect(file), 8, accuracy: 0.01)
         for backend in ["gemini", "openai"] {
             let compressed = try Audio.compact(file, in: root, provider: backend)
             XCTAssertNotEqual(compressed, file)
-            XCTAssertEqual(try Audio.inspect(compressed), 4, accuracy: 0.05)
+            XCTAssertEqual(try Audio.inspect(compressed), 8, accuracy: 0.05)
             XCTAssertLessThan(try Data(contentsOf: compressed).count, try Data(contentsOf: file).count)
         }
     }
