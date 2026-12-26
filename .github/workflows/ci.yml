@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [master, main]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**/*.md'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**/*.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:
@@ -73,6 +83,7 @@ jobs:
           & .\bin\package.ps1 -QtRoot "$env:QT_ROOT_DIR" -Zip
 
       - name: Upload Windows Portable Artifact
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
         uses: actions/upload-artifact@v4
         with:
           name: vox-windows-x64
