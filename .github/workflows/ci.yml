@@ -77,3 +77,4 @@ jobs:
         with:
           name: vox-windows-x64
           path: dist/vox-0.2.0-windows-x64.zip
+          retention-days: 3
