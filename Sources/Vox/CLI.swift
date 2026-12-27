@@ -13,7 +13,8 @@ struct CLI {
           vox transcribe <file>            Transcribe audio
           vox process <text|->             Rewrite text or standard input
           vox modes | history [--limit N]  Inspect modes or transcripts
-          vox usage [--period all|today|7d|30d] [--reset]   Inspect or reset model usage and estimated API spend
+          vox usage [--period all|today|7d|30d]   Inspect usage and estimated API spend
+          vox usage --reset                Clear all usage statistics and keep history
           vox set <key> <value>            Change a preference
           vox set <provider>-key -         Read a nonempty API key from standard input
           vox set <provider>-key --remove  Delete a stored API key
@@ -53,6 +54,7 @@ struct CLI {
             case "--preview", "--reset", "--verify": options[String(token.dropFirst(2))] = "yes"
             case "--mode", "--backend", "--language", "--limit", "--phase", "--message", "--intensity", "--inset",
                 "--corner", "--border-scale", "--orbit-speed", "--fade-ms", "--timeout", "--idle-timeout", "--period":
+                if token == "--period", options["period"] != nil { throw VoxError("Specify --period only once.") }
                 guard let value = iterator.next() else { throw VoxError("Missing value for \(token).") }
                 options[String(token.dropFirst(2))] = value
             default:
@@ -199,14 +201,17 @@ struct CLI {
                 items.map { "\($0.timestamp)  \($0.modeName)  \($0.finalText)" }.joined(separator: "\n"))
         case "modes": try emit(Self.encoded(c.modes), c.modes.map { "\($0.id)\t\($0.name)" }.joined(separator: "\n"))
         case "usage":
+            guard args.isEmpty, options.keys.allSatisfy({ $0 == "period" || $0 == "reset" }),
+                let period = UsagePeriod(rawValue: options["period"] ?? "all")
+            else { throw VoxError("Use vox usage [--period all|today|7d|30d] or vox usage --reset.") }
             if options["reset"] != nil {
+                guard period == .all else {
+                    throw VoxError("Reset clears all usage. Omit the period filter to reset.")
+                }
                 try store.record { $0.resetUsage() }
                 _ = try IPC.request(["command": "reload"])
                 try emit(["ok": true, "reset": true], "Usage reset")
                 return
-            }
-            guard let period = UsagePeriod(rawValue: options["period"] ?? "all") else {
-                throw VoxError("Use --period all, today, 7d or 30d.")
             }
             let report = try store.usageReport(period)
             let total = report.total

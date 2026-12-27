@@ -158,6 +158,15 @@ print('{"text":"Hej super whisper"}')
         cli("set","agy-model","other")
         assert cli("process","test","--backend","agy")["finalText"] == "turn 1"
         assert cli("usage")["totalTokens"] == 173
+        # A filtered or malformed reset must never clear lifetime counters.
+        ledger = root / "ledger.json"
+        saved = ledger.read_bytes()
+        for args in (["--period", "today"], ["--period", "7d"], ["--period", "30d"],
+                     ["--period", "bogus"], ["--period", "today", "--period", "all"], ["today"]):
+            result = subprocess.run([binary, "usage", "--reset", *args, "--json"], env=env,
+                                    capture_output=True, text=True, timeout=12)
+            assert result.returncode and not json.loads(result.stdout)["ok"], args
+            assert ledger.read_bytes() == saved, args
         assert cli("usage","--reset")["ok"] and cli("usage")["models"] == []
         assert cli("status")["historyCount"] == 11
         cli("set", "agy-model", "reject-warmup")

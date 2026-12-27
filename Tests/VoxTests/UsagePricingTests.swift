@@ -137,6 +137,20 @@ final class UsagePricingTests: XCTestCase {
         XCTAssertEqual(UsagePeriod.all.report(reset).cost.status, .empty)
     }
 
+    func testLegacyAndNewModelSpellingsKeepBothLifetimeCounters() {
+        var ledger = Ledger()
+        ledger.usage = [Usage(backend: "gemini", model: "Gemini-2.5-Flash", inputTokens: 100, totalTokens: 100)]
+        ledger.append(entry([call("gemini", "gemini-2.5-flash", .meteredAPI, text: 100)]))
+        let report = UsagePeriod.all.report(ledger, now: now)
+        XCTAssertEqual(report.models.count, 1)
+        XCTAssertEqual(report.total.requests, 2)
+        XCTAssertEqual(report.total.totalTokens, 200)
+        XCTAssertEqual(report.cost.status, .partial)
+        XCTAssertEqual(report.cost.unpricedTokens, 100)
+        XCTAssertEqual(report.cost.priced, 1)
+        XCTAssertEqual(UsagePeriod.today.report(ledger, now: now).total.totalTokens, 100)
+    }
+
     func testEventLimitPreservesLifetimeCounters() {
         let usage = call("apple", "On-device", .local, text: 12)
         let report = prices(Array(repeating: usage, count: 5001))

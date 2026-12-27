@@ -30,7 +30,9 @@ enum UsagePeriod: String, CaseIterable {
     func report(totals: [Usage], events: [Usage], now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
         let start = cutoff(now: now, calendar: calendar).map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.up)) }
         var models = [String: ModelUsage]()
-        var tracked = [UsageKey: Usage]()
+        // Match Ledger.append's exact identifiers when reconciling lifetime totals.
+        // Only the displayed model rows combine spelling and case variants.
+        var tracked = [String: Usage]()
 
         func add(_ usage: Usage, billing: Billing) {
             let name = usage.model.trimmed
@@ -49,7 +51,7 @@ enum UsagePeriod: String, CaseIterable {
                     }
                 guard let timestamp, timestamp >= start else { continue }
             } else {
-                tracked[UsageKey(event), default: .empty].add(event)
+                tracked[event.id, default: .empty].add(event)
             }
             add(event, billing: event.billing ?? .unknown)
         }
@@ -57,7 +59,7 @@ enum UsagePeriod: String, CaseIterable {
         // Price only events with attribution and keep the remaining counters once.
         if self == .all {
             for total in totals {
-                let remainder = total.subtracting(tracked[UsageKey(total)] ?? .empty)
+                let remainder = total.subtracting(tracked[total.id] ?? .empty)
                 if remainder.requests > 0 || remainder.totalTokens > 0 { add(remainder, billing: .unknown) }
             }
         }
@@ -67,16 +69,6 @@ enum UsagePeriod: String, CaseIterable {
                 if $0.usage.requests != $1.usage.requests { return $0.usage.requests > $1.usage.requests }
                 return $0.usage.model < $1.usage.model
             })
-    }
-
-    private struct UsageKey: Hashable {
-        let backend: String
-        let model: String
-        init(_ usage: Usage) {
-            backend = usage.backend.trimmed.lowercased()
-            let name = usage.model.trimmed.lowercased()
-            model = name.isEmpty ? backend : name
-        }
     }
 }
 
