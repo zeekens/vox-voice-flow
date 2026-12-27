@@ -54,8 +54,7 @@ struct ModesView: View {
                                 var c = session.config
                                 c.modes.removeAll { $0.id == draft.id }
                                 if c.activeModeId == draft.id { c.activeModeId = "clean" }
-                                session.config = c
-                                edit(c.mode)
+                                if session.saveConfig(c) { edit(session.config.mode) }
                             }
                         }
                     }
@@ -66,8 +65,9 @@ struct ModesView: View {
                         draft.name.trimmed.isEmpty || draft.prompt.trimmed.isEmpty || original == draft)
                 }
                 Button("Test prompt…") {
-                    session.config.activeModeId = draft.id
-                    session.testDialog = true
+                    var c = session.config
+                    c.activeModeId = draft.id
+                    if session.saveConfig(c) { session.testDialog = true }
                 }
                 .disabled(draft.id.isEmpty || draft != original || session.active)
             }.padding(.horizontal, 24)
@@ -78,19 +78,22 @@ struct ModesView: View {
         draft = m
     }
     func save() {
-        draft.name = draft.name.trimmed
-        draft.prompt = draft.prompt.trimmed
-        if let i = session.config.modes.firstIndex(where: { $0.id == draft.id }) {
-            session.config.modes[i] = draft
+        var c = session.config
+        var mode = draft
+        mode.name = mode.name.trimmed
+        mode.prompt = mode.prompt.trimmed
+        if let i = c.modes.firstIndex(where: { $0.id == mode.id }) {
+            c.modes[i] = mode
         } else {
-            let slug = draft.name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
-            draft.id = slug.isEmpty ? "mode" : slug
-            if session.config.modes.contains(where: { $0.id == draft.id }) {
-                draft.id += "-" + UUID().uuidString.prefix(6)
+            let slug = mode.name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+            mode.id = slug.isEmpty ? "mode" : slug
+            if c.modes.contains(where: { $0.id == mode.id }) {
+                mode.id += "-" + UUID().uuidString.prefix(6)
             }
-            session.config.modes.append(draft)
+            c.modes.append(mode)
         }
-        original = draft
+        guard session.saveConfig(c) else { return }
+        edit(mode)
         session.report("Mode saved")
     }
 }
@@ -126,7 +129,9 @@ struct VocabularyView: View {
                     Image(systemName: "arrow.right")
                     TextField("Replace with", text: $to)
                     Button("Add rule") {
-                        session.config.replacements.append(Rule(from: from.trimmed, to: to, caseSensitive: sensitive))
+                        var c = session.config
+                        c.replacements.append(Rule(from: from.trimmed, to: to, caseSensitive: sensitive))
+                        guard session.saveConfig(c) else { return }
                         from = ""
                         to = ""
                     }.disabled(from.trimmed.isEmpty)
@@ -151,8 +156,9 @@ struct VocabularyView: View {
     }
     func add() {
         if validWord {
-            session.config.vocabularyTerms.append(word.trimmed)
-            word = ""
+            var c = session.config
+            c.vocabularyTerms.append(word.trimmed)
+            if session.saveConfig(c) { word = "" }
         }
     }
     func remove(_ action: @escaping () -> Void) -> some View {
@@ -163,36 +169,60 @@ struct VocabularyView: View {
 struct UsageView: View {
     @ObservedObject var session: Session
     @State private var reset = false
+    @State private var period = UsagePeriod.all
     var body: some View {
-        let t = session.ledger.total
-        ScrollView {
+        TimelineView(.everyMinute) { _ in
+            breakdown(session.usageReport(period))
+        }
+    }
+
+    private func breakdown(_ report: UsageReport) -> some View {
+        let t = report.total
+        let cost = report.cost
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                Picker("Usage period", selection: $period) {
+                    ForEach(UsagePeriod.allCases, id: \.self) { Text($0.title.localized).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 470)
                 HStack(spacing: 12) {
                     stat("Requests", t.requests.formatted())
                     stat("Total tokens", t.totalTokens.formatted())
                     stat("Audio", Duration.seconds(t.audioSeconds).formatted(.time(pattern: .minuteSecond)))
+                    stat("Est. API spend (USD)", cost.display).help(cost.note)
                 }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Estimates use Probe rates. Providers determine actual charges.")
+                    if cost.status == .partial { Text("Partial estimate").fontWeight(.medium) }
+                    if !cost.detail.isEmpty { Text(cost.detail) }
+                    if period != .all {
+                        Text("Older usage recorded without per-call dates is included in All time.")
+                    }
+                }.font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Text("Per-model breakdown").font(.headline)
                     Spacer()
-                    Button("Reset usage…") { reset = true }.disabled(t.requests == 0).confirmationDialog(
+                    Button("Reset usage…") { reset = true }.disabled(session.ledger.usage.isEmpty).confirmationDialog(
                         "Reset all usage statistics?", isPresented: $reset
                     ) {
-                        Button("Reset usage", role: .destructive) { session.updateLedger { $0.usage.removeAll() } }
+                        Button("Reset usage", role: .destructive) { session.updateLedger { $0.resetUsage() } }
                     }
                 }
-                if t.requests == 0 {
+                if report.models.isEmpty {
                     ContentUnavailableView(
-                        "No requests yet", systemImage: "chart.bar",
-                        description: Text("Run a dictation to see model usage."))
+                        period == .all ? "No requests yet" : "No requests in this period",
+                        systemImage: "chart.bar",
+                        description: Text(
+                            period == .all ? "Run a dictation to see model usage." : "Choose another period."))
                 }
-                ForEach(session.ledger.usage) { u in
+                ForEach(report.models) { row in
+                    let u = row.usage
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
                             Text(u.model).font(.headline)
-                            Text(u.backend).foregroundStyle(.secondary)
+                            Text(row.backendLabel).foregroundStyle(.secondary)
                             Spacer()
-                            Text("\(u.requests) requests")
+                            if u.requests == 1 { Text("1 request") } else { Text("\(u.requests) requests") }
+                            Text(row.cost.display).fontWeight(.semibold).monospacedDigit().help(row.cost.note)
                         }
                         ProgressView(value: Double(u.requests), total: Double(max(1, t.requests)))
                         Text(
@@ -200,6 +230,12 @@ struct UsageView: View {
                         )
                         Text("Audio tokens  \(u.audioInputTokens)     Text tokens  \(u.textInputTokens)").font(.caption)
                             .foregroundStyle(.secondary)
+                        if let cached = u.cachedInputTokens, cached > 0 {
+                            Text("Cached input tokens  \(cached)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !row.cost.detail.isEmpty {
+                            Text(row.cost.detail).font(.caption).foregroundStyle(.secondary)
+                        }
                     }.padding(18).surface()
                 }
                 Text("Local recognition is counted by duration. Token counts are shown when reported by the provider.")
@@ -210,7 +246,7 @@ struct UsageView: View {
     func stat(_ label: LocalizedStringKey, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).foregroundStyle(.secondary)
-            Text(value).font(.title.bold()).monospacedDigit()
+            Text(value).font(.title.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(18).surface()
     }

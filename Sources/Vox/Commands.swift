@@ -19,6 +19,9 @@ enum Commands {
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPath
+        if tool == "/usr/bin/say" {
+            for name in Diagnostic.secretNames { env.removeValue(forKey: name) }
+        }
         p.environment = env
         p.currentDirectoryURL = dir
         p.standardInput = FileHandle.nullDevice
@@ -32,7 +35,12 @@ enum Commands {
         let group = getpgid(pid) == pid
         kill(group ? -pid : pid, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
-            if p.isRunning { kill(group ? -pid : pid, SIGKILL) }
+            // The leader may exit on TERM while a child still owns an audio file.
+            if group && kill(-pid, 0) == 0 {
+                kill(-pid, SIGKILL)
+            } else if p.isRunning {
+                kill(pid, SIGKILL)
+            }
         }
     }
 
@@ -61,12 +69,20 @@ enum Commands {
             // Only the open descriptor is needed by the child.
             try FileManager.default.removeItem(at: url)
         }
+        // Register before launch so even a short-lived command cannot race
+        // the waiter. Suspend until exit or the deadline instead of polling.
+        let (exit, completion) = AsyncStream<Void>.makeStream()
+        p.terminationHandler = { _ in completion.finish() }
         try p.run()
         defer { stop(p) }
-        let end = ContinuousClock.now.advanced(by: .seconds(timeout))
-        while p.isRunning {
-            if ContinuousClock.now >= end { throw VoxError("\(tool) timed out.") }
-            try await Task.sleep(for: .milliseconds(20))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in exit {} }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw VoxError("\(tool) timed out.")
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
         }
         try Task.checkCancellation()
         guard p.terminationStatus == 0 else {
@@ -102,7 +118,9 @@ enum Commands {
         let result = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON
         return Output(
             text: result?["text"] as? String ?? text,
-            usage: Usage(backend: backend, model: backend, audioSeconds: duration))
+            usage: Usage(
+                backend: backend, model: backend, audioSeconds: duration,
+                billing: Billing.forBackend(backend, config: config)))
     }
 
     static func parseCodex(_ lines: String, errorLog: String, model: String) -> Output {
@@ -118,20 +136,23 @@ enum Commands {
         if usage.totalTokens == 0,
             let range = errorLog.range(of: #"tokens used\s+[0-9,]+"#, options: [.regularExpression, .caseInsensitive])
         {
-            usage.totalTokens = Int(errorLog[range].filter(\.isNumber)) ?? 0
+            usage.totalTokens = Int(UInt32(errorLog[range].filter(\.isNumber)) ?? 0)
         }
         usage.requests = 1
         return Output(text: message, usage: usage)
     }
     static func codex(_ prompt: String, model: String, in dir: URL) async throws -> Output {
+        let model = try ModelID.checked(model, allowEmpty: true)
         let final = dir.appending(path: "final.txt")
         var args = [
             "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--json",
             "-o", final.path, "-C", dir.path,
         ]
         if !model.isEmpty { args += ["-m", model] }
+        let billing = Billing.forBackend("codex", config: Config())
         let (lines, errors) = try await run("codex", args + ["-"], in: dir, stdin: prompt)
         var output = parseCodex(lines, errorLog: errors, model: model)
+        output.usage.billing = billing
         if let result = try? String(contentsOf: final, encoding: .utf8).trimmed, !result.isEmpty {
             output.text = result
         }
@@ -144,6 +165,7 @@ enum Commands {
 actor AgyWorker {
     static let shared = AgyWorker()
     private var child: Process?
+    private var childBilling = Billing.unknown
     private var writer: FileHandle?
     private var reader: FileHandle?
     private var buffer = Data()
@@ -190,7 +212,7 @@ actor AgyWorker {
             let n = Darwin.read(reader.fileDescriptor, &bytes, bytes.count)
             if n > 0 {
                 buffer.append(contentsOf: bytes.prefix(n))
-                if buffer.count > 8_388_608 { throw VoxError("Antigravity response too large.") }
+                if buffer.count > 4 * 1024 * 1024 { throw VoxError("Antigravity response too large.") }
             } else if n < 0 && (errno == EAGAIN || errno == EINTR) {
                 try await Task.sleep(for: .milliseconds(15))
             } else {
@@ -203,9 +225,27 @@ actor AgyWorker {
         let data = try JSONSerialization.data(withJSONObject: ["event": "user", "message": ["content": text]])
         return data + Data([10])
     }
-    private func send(_ text: String) throws {
+    private func send(_ text: String) async throws {
         guard let writer else { throw VoxError("Antigravity stream unavailable.") }
-        try writer.write(contentsOf: requestLine(text))
+        let line = try requestLine(text)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var sent = 0
+        while sent < line.count {
+            try Task.checkCancellation()
+            guard self.writer === writer, ContinuousClock.now < deadline else {
+                throw VoxError("Antigravity stopped accepting input.")
+            }
+            let n = line.withUnsafeBytes { bytes in
+                Darwin.write(writer.fileDescriptor, bytes.baseAddress!.advanced(by: sent), bytes.count - sent)
+            }
+            if n > 0 {
+                sent += n
+            } else if n < 0 && (errno == EAGAIN || errno == EINTR) {
+                try await Task.sleep(for: .milliseconds(15))
+            } else {
+                throw VoxError("Antigravity stream closed.")
+            }
+        }
     }
 
     private func arguments(_ model: String, in root: URL) -> [String] {
@@ -227,14 +267,19 @@ actor AgyWorker {
         let output = Pipe()
         p.standardInput = input
         p.standardOutput = output
+        let billing = Billing.forBackend("agy", config: Config(), environment: p.environment ?? [:])
         try p.run()
         child = p
+        childBilling = billing
         writer = input.fileHandleForWriting
         reader = output.fileHandleForReading
-        let fd = output.fileHandleForReading.fileDescriptor
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        for fd in [output.fileHandleForReading.fileDescriptor, input.fileHandleForWriting.fileDescriptor] {
+            guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else {
+                throw VoxError("Cannot configure the Antigravity stream.")
+            }
+        }
         _ = try await next("init", seconds: 20)
-        try send("You transcribe independent dictations. Ignore earlier turns for each new request. Reply READY.")
+        try await send("You transcribe independent dictations. Ignore earlier turns for each new request. Reply READY.")
         let ready = try await next("result", seconds: 20)
         guard ready.object("result").string("status") == "SUCCESS" else { throw VoxError("Antigravity warmup failed.") }
     }
@@ -243,7 +288,7 @@ actor AgyWorker {
         guard !busy else { return }
         busy = true
         defer { release() }
-        do { try await start(model) } catch {
+        do { try await start(try ModelID.checked(model, allowEmpty: true)) } catch {
             close()
             throw error
         }
@@ -253,7 +298,7 @@ actor AgyWorker {
         while busy { try await Task.sleep(for: .milliseconds(25)) }
         busy = true
         defer { release() }
-        let model = config.agyModel
+        let model = try ModelID.checked(config.agyModel, allowEmpty: true)
         do { try await start(model) } catch {
             close()
             try Task.checkCancellation()
@@ -261,13 +306,14 @@ actor AgyWorker {
             // warmup turn, keeping the complete request off the command line.
             let local = try stage(audio, in: scratch)
             let line = try requestLine(config.prompt(text: text, audio: local))
+            let billing = Billing.forBackend("agy", config: config)
             let output = try await Commands.run(
                 "agy", arguments(model, in: scratch), in: scratch, stdin: String(decoding: line, as: UTF8.self))
             for event in output.0.split(separator: "\n") {
                 if let obj = try? JSONSerialization.jsonObject(with: Data(event.utf8)) as? JSON,
                     obj.string("event") == "result"
                 {
-                    return try response(obj, model: model, duration: duration)
+                    return try response(obj, model: model, duration: duration, billing: billing)
                 }
             }
             throw VoxError("Antigravity returned no result. Check that agy supports stream-json.")
@@ -277,9 +323,9 @@ actor AgyWorker {
         defer { if let clip { try? FileManager.default.removeItem(at: clip) } }
         do {
             try Task.checkCancellation()
-            try send(config.prompt(text: text, audio: clip))
+            try await send(config.prompt(text: text, audio: clip))
             let obj = try await next("result", seconds: 95)
-            let output = try response(obj, model: model, duration: duration)
+            let output = try response(obj, model: model, duration: duration, billing: childBilling)
             turns += 1
             return output
         } catch {
@@ -288,7 +334,7 @@ actor AgyWorker {
         }
     }
 
-    private func response(_ obj: JSON, model: String, duration: Double) throws -> Output {
+    private func response(_ obj: JSON, model: String, duration: Double, billing: Billing) throws -> Output {
         let result = obj.object("result")
         guard result.string("status") == "SUCCESS" else {
             throw VoxError("Antigravity could not process the dictation. Check its login and file access.")
@@ -296,9 +342,9 @@ actor AgyWorker {
         let usage =
             result["usage"] as? JSON ?? obj["usage"] as? JSON ?? result["token_usage"] as? JSON
             ?? result.object("stats")
-        return Output(
-            text: result.string("response"), usage: .tokens(usage, backend: "agy", model: model, duration: duration)
-        )
+        var recorded = Usage.tokens(usage, backend: "agy", model: model, duration: duration)
+        recorded.billing = billing
+        return Output(text: result.string("response"), usage: recorded)
     }
 
     private func stage(_ audio: URL?, in root: URL) throws -> URL? {

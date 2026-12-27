@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Network
 import SwiftUI
 import UserNotifications
 
@@ -26,17 +27,33 @@ enum Page: String, CaseIterable, Identifiable {
     @Published var phase = "Idle" { didSet { onState() } }
     @Published var message = ""
     @Published var isError = false
-    @Published var elapsed = 0
-    @Published var level = 0.0
+    private var showingSaveError = false
+    let voice = VoiceMeter()
     var config: Config {
         get { settings }
-        set {
-            guard newValue != settings else { return }
-            do {
-                settings = try store.saveChanges(from: settings, to: newValue)
-            } catch { report(error.localizedDescription, error: true) }
+        set { saveConfig(newValue) }
+    }
+
+    // Editors only discard their draft after a successful disk commit.
+    @discardableResult func saveConfig(_ newValue: Config) -> Bool {
+        guard newValue != settings else { return true }
+        do {
+            // Allow temporarily empty fields while editing. Validate again at the
+            // service boundary for legacy preferences and worker requests.
+            for path in [\Config.openaiModel, \.geminiModel, \.agyModel, \.codexModel]
+            where settings[keyPath: path] != newValue[keyPath: path] {
+                _ = try ModelID.checked(newValue[keyPath: path], allowEmpty: true)
+            }
+            settings = try store.saveChanges(from: settings, to: newValue)
+            if showingSaveError { report("") }
+            return true
+        } catch {
+            report(error.localizedDescription, error: true)
+            showingSaveError = true
+            return false
         }
     }
+
     @Published private var settings = Config() {
         didSet {
             guard oldValue != config else { return }
@@ -49,6 +66,7 @@ enum Page: String, CaseIterable, Identifiable {
             if oldValue.dictationShortcuts != config.dictationShortcuts || oldValue.openHotkey != config.openHotkey {
                 onConfig()
             }
+            if oldValue.showsMenuBarIcon != config.showsMenuBarIcon { onMenuBarChanged() }
             if !config.borderGlow {
                 endPreview()
                 glow.hide(config, now: true)
@@ -57,7 +75,34 @@ enum Page: String, CaseIterable, Identifiable {
             }
         }
     }
-    @Published var ledger = Ledger() { didSet { refreshHistory() } }
+    private var ledgerRevision = 0
+    @Published var ledger = Ledger() {
+        didSet {
+            ledgerRevision += 1
+            usageReports.removeAll()
+            modelStats = ModelStats()
+            refreshHistory()
+        }
+    }
+    private var modelStats = ModelStats()
+
+    func modelSummary(_ backend: String, _ model: String, audio: Bool, billing: Billing) -> ModelStats.Summary {
+        modelStats.summary(backend, model, audio: audio, billing: billing, ledger: ledger)
+    }
+
+    private var usageReports = [UsagePeriod: (start: Date?, report: UsageReport)]()
+
+    // Rebuild usage rows only after a ledger change or a new time boundary.
+    func usageReport(_ period: UsagePeriod, now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
+        // Events are stamped from whole-second ISO dates.
+        let start = period.cutoff(now: now, calendar: calendar).map {
+            Date(timeIntervalSince1970: $0.timeIntervalSince1970.rounded(.up))
+        }
+        if let cached = usageReports[period], cached.start == start { return cached.report }
+        let result = period.report(ledger, now: now, calendar: calendar)
+        usageReports[period] = (start, result)
+        return result
+    }
     @Published var historyQuery = "" { didSet { refreshHistory() } }
     private(set) var visibleHistory = [Entry]()
     @Published var selected: String? {
@@ -82,6 +127,7 @@ enum Page: String, CaseIterable, Identifiable {
     let micDevice: Microphone
     var deliverText: (String, NSRunningApplication?) async throws -> Delivery.Outcome = Delivery.send
     private var warmup: LocalSpeech.Warmup?
+    private var preconnections = [NWConnection]()
     init(store: Store = .main, microphone: Microphone = Microphone()) {
         self.store = store
         self.micDevice = microphone
@@ -90,11 +136,11 @@ enum Page: String, CaseIterable, Identifiable {
     var onState: () -> Void = {}
     var onOpen: () -> Void = {}
     var onConfig: () -> Void = {}
+    var onMenuBarChanged: () -> Void = {}
     var resetShortcutPress: () -> Void = {}
     var active: Bool { phase != "Idle" }
     var listening: Bool { phase == "Listening" }
     var entry: Entry? { visibleHistory.first { $0.id == selected } }
-    var time: String { String(format: "%d:%02d", elapsed / 60, elapsed % 60) }
     private var recording: RecordingDevice?
     private var target: NSRunningApplication?
     private var folder: URL?
@@ -136,9 +182,10 @@ enum Page: String, CaseIterable, Identifiable {
     }
     func report(_ value: String, error: Bool = false) {
         notice?.cancel()
-        message = value
+        showingSaveError = false
+        message = error ? Diagnostic.redact(value) : value
         isError = error
-        if !error {
+        if !error && !value.isEmpty {
             notice = Task {
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
                 message = ""
@@ -155,12 +202,13 @@ enum Page: String, CaseIterable, Identifiable {
         let access = CGPreflightPostEventAccess()
         let input = CGPreflightListenEventAccess()
         let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        let refreshKeys =
+            input != inputMonitoring
+            || (access != pasteAllowed && Config.mouseKeys.contains(config.toggleHotkey))
         if access != pasteAllowed { pasteAllowed = access }
         if microphone != mic { mic = microphone }
-        if input != inputMonitoring {
-            inputMonitoring = input
-            onConfig()
-        }
+        if input != inputMonitoring { inputMonitoring = input }
+        if refreshKeys { onConfig() }
     }
     func requestInputMonitoring() {
         if !CGRequestListenEventAccess() { privacy("ListenEvent") }
@@ -219,8 +267,12 @@ enum Page: String, CaseIterable, Identifiable {
 
     func toggle() {
         do {
-            if listening { try stop() } else if active { cancel() } else { try start() }
+            if active { try stopOrCancel() } else { try start() }
         } catch { report(error.localizedDescription, error: true) }
+    }
+
+    private func stopOrCancel(overrides: [String: String] = [:]) throws {
+        if listening { try stop(overrides: overrides) } else { cancel() }
     }
     func testShortcuts(_ milliseconds: Int = 20000) {
         testTimer?.cancel()
@@ -295,9 +347,10 @@ enum Page: String, CaseIterable, Identifiable {
                 let recorder = try micDevice.make(dir.appending(path: "speech.wav"))
                 guard recorder.record() else { throw VoxError("Cannot start the microphone. Check the audio input.") }
                 recording = recorder
-                elapsed = 0
+                voice.elapsed = 0
                 phase = "Listening"
                 signal(phase)
+                preconnections = WebService.preconnect(snapshot)
                 if snapshot.transcriptionBackend == "apple" { warmup = LocalSpeech.warm(snapshot) }
                 if snapshot.transcriptionBackend == "agy" || snapshot.postProcessBackend == "agy" {
                     let model = snapshot.agyModel
@@ -310,11 +363,9 @@ enum Page: String, CaseIterable, Identifiable {
                             return
                         }
                         recorder.updateMeters()
-                        let db = Double(recorder.averagePower(forChannel: 0))
-                        level = min(1, max(0, (db + 55) / 50))
-                        if snapshot.borderGlow { glow.setLevel(level) }
-                        elapsed = Int(recorder.currentTime)
-                        do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+                        voice.sample(power: recorder.averagePower(forChannel: 0), time: recorder.currentTime)
+                        if snapshot.borderGlow { glow.setLevel(voice.level) }
+                        do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                     }
                 }
             } catch { fail(error) }
@@ -336,6 +387,7 @@ enum Page: String, CaseIterable, Identifiable {
         options = updated
         isHold = false
         meter?.cancel()
+        voice.level = 0
         phase = "Transcribing"
         let token = generation
         job = Task {
@@ -372,7 +424,13 @@ enum Page: String, CaseIterable, Identifiable {
             }
             try Task.checkCancellation()
             guard token == generation else { return }
-            ledger = try store.record { $0.append(entry) }
+            let revision = ledgerRevision
+            let saved = try await store.append(entry)
+            // A deletion, reset or CLI reload may have landed while the write
+            // was in flight. Never restore an older snapshot over that edit.
+            ledger = revision == ledgerRevision ? saved : try store.ledger()
+            try Task.checkCancellation()
+            guard token == generation else { return }
             if visibleHistory.first?.id == entry.id { selected = entry.id }
             if !deliver { page = .history }
             guard entry.ok else { throw VoxError(entry.error) }
@@ -402,6 +460,8 @@ enum Page: String, CaseIterable, Identifiable {
         report("Cancelled")
     }
     private func finish() {
+        for connection in preconnections { connection.cancel() }
+        preconnections.removeAll()
         warmup?.cancel()
         warmup = nil
         meter?.cancel()
@@ -413,7 +473,7 @@ enum Page: String, CaseIterable, Identifiable {
         isHold = false
         target = nil
         phase = "Idle"
-        level = 0
+        voice.level = 0
         job = nil
     }
     private func fail(_ error: Error) {
@@ -448,11 +508,15 @@ enum Page: String, CaseIterable, Identifiable {
         case "start": try await startFromCLI(options)
         case "stop": try stop(overrides: options)
         case "toggle":
-            if active { try stop(overrides: options) } else { try await startFromCLI(options) }
+            if active { try stopOrCancel(overrides: options) } else { try await startFromCLI(options) }
         case "cancel": cancel()
         case "reload":
-            try reload()
             let setting = request.string("setting")
+            if setting.isEmpty {
+                try reload()
+            } else {
+                settings = try store.config()
+            }
             if setting == "openai-key" || setting == "gemini-key" { apiKeyChanged(String(setting.dropLast(4))) }
         case "worker": try await AgyWorker.shared.prepare(config.agyModel)
         case "agy":

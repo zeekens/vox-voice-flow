@@ -62,16 +62,16 @@ struct HistoryView: View {
     private var welcome: some View {
         VStack(spacing: 12) {
             Spacer(minLength: 0)
-            WaveArt(level: session.level, live: session.listening).frame(
+            WaveArt(meter: session.voice, live: session.listening).frame(
                 minHeight: 95, idealHeight: 150, maxHeight: 175)
             Text(session.active ? LocalizedStringKey(session.phase) : "Ready to dictate").font(
                 .system(size: 26, weight: .semibold, design: .rounded))
             if session.active {
                 Text(session.config.mode.displayName).foregroundStyle(.secondary)
-            } else if let combo = Shortcut(session.config.toggleHotkey) {
+            } else if let shortcut = session.config.dictationShortcuts.last, shortcut.key != "none" {
                 HStack(spacing: 6) {
                     Text(session.config.toggleHotkeyMode == .hold ? LocalizedStringKey("Hold") : "Press")
-                    KeyCap(combo.display)
+                    KeyCap(shortcut.display)
                     Text("to dictate in any app.")
                 }.foregroundStyle(.secondary)
             } else {

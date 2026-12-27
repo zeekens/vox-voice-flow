@@ -1,4 +1,5 @@
 """Offline application smoke test. All CLIs are stand-ins in a private temporary directory."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -69,6 +71,85 @@ import pathlib, sys
 assert sys.argv[1] == "transcribe" and pathlib.Path(sys.argv[2]).exists()
 print('{"text":"Hej super whisper"}')
 """)
+    # Exercise real URLSession redirects and response limits with a local-only dummy credential.
+    class Provider(BaseHTTPRequestHandler):
+        calls = []
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            assert self.path == "/valid/audio/transcriptions"
+            assert self.headers["Authorization"] == "Bearer fixture-token"
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"text":"Hej super whisper","usage":{"seconds":20.5}}')
+
+        def do_GET(self):
+            self.calls.append(self.path)
+            if self.path == "/redirect/models":
+                self.send_response(307)
+                self.send_header("Location", "/unexpected")
+                self.end_headers()
+                return
+            if self.path == "/large/models":
+                self.send_response(200)
+                self.send_header("Content-Length", str(10 * 1024 * 1024 + 1))
+                self.end_headers()
+                try:
+                    for _ in range(160):
+                        self.wfile.write(b"x" * 65536)
+                    self.wfile.write(b"x")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # The client can cancel as soon as it sees Content-Length.
+                return
+            if self.path == "/valid/models":
+                assert self.headers["Authorization"] == "Bearer fixture-token"
+                self.send_response(200)
+                self.end_headers()
+                for part in [b'{"data":[', b'{"id":"whisper-1"}', b']}']:
+                    self.wfile.write(part)
+                    self.wfile.flush()
+                return
+            self.send_error(404)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            for path, error in [("redirect", "HTTP 307"), ("large", "too large"), ("valid", None)]:
+                endpoint = f"http://127.0.0.1:{server.server_port}/{path}/audio/transcriptions"
+                cli("set", "openai-url", endpoint)
+                proc = subprocess.run([binary, "probe", "openai", "--json"], capture_output=True,
+                                      text=True, timeout=12, env=dict(env, OPENAI_API_KEY="fixture-token"))
+                result = json.loads(proc.stdout)
+                if error:
+                    assert proc.returncode and error in result["error"], (path, result)
+                    assert "fixture-token" not in proc.stdout + proc.stderr
+                else:
+                    assert proc.returncode == 0 and result["candidates"] == ["whisper-1"], result
+            assert Provider.calls == ["/redirect/models", "/large/models", "/valid/models"]
+            # The provider can return a duration for an import Core Audio cannot decode.
+            imported = root / "example.webm"
+            imported.write_bytes(b"fixture recognized only by the loopback provider")
+            isolated = root / "import"
+            isolated.mkdir(mode=0o700)
+            local = dict(env, VOX_DATA_DIR=str(isolated), VOX_CONFIG_DIR=str(isolated),
+                         VOX_RUNTIME_DIR=str(isolated), OPENAI_API_KEY="fixture-token")
+            def run_import(*args):
+                return json.loads(subprocess.check_output([binary, *args, "--json"], env=local, timeout=12))
+            run_import("set", "openai-url", f"http://127.0.0.1:{server.server_port}/valid/audio/transcriptions")
+            run_import("set", "stt", "openai")
+            item = run_import("transcribe", imported, "--backend", "codex", "--no-paste")
+            assert item["durationMs"] == 20500
+            assert [u["activeSeconds"] for u in item["usages"]] == [20.5, 20.5]
+            assert run_import("usage")["audioSeconds"] == 20.5
+        finally:
+            server.shutdown()
+            server_thread.join()
+    print("PASS: loopback catalog, redirects refused, response size cap, credentials kept private")
+
     for setting in ("toggle-hotkey", "open-hotkey", "ptt-key"):
         cli("set",setting,"none")
     assert len(cli("modes")) == 7
@@ -79,6 +160,8 @@ print('{"text":"Hej super whisper"}')
             if cli("status")["guiRunning"]:
                 break
             time.sleep(0.1)
+        assert cli("status")["pid"] == app.pid
+        subprocess.run([binary, "--background"], env=env, check=True, timeout=8)
         assert cli("status")["pid"] == app.pid
         assert cli("cancel")["ok"]
         cli("set","stt","superwhisper")
@@ -98,6 +181,15 @@ print('{"text":"Hej super whisper"}')
         cli("set","agy-model","other")
         assert cli("process","test","--backend","agy")["finalText"] == "turn 1"
         assert cli("usage")["totalTokens"] == 173
+        # A filtered or malformed reset must never clear lifetime counters.
+        ledger = root / "ledger.json"
+        saved = ledger.read_bytes()
+        for args in (["--period", "today"], ["--period", "7d"], ["--period", "30d"],
+                     ["--period", "bogus"], ["--period", "today", "--period", "all"], ["today"]):
+            result = subprocess.run([binary, "usage", "--reset", *args, "--json"], env=env,
+                                    capture_output=True, text=True, timeout=12)
+            assert result.returncode and not json.loads(result.stdout)["ok"], args
+            assert ledger.read_bytes() == saved, args
         assert cli("usage","--reset")["ok"] and cli("usage")["models"] == []
         assert cli("status")["historyCount"] == 11
         cli("set", "agy-model", "reject-warmup")

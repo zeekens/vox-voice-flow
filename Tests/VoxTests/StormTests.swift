@@ -63,10 +63,23 @@ final class StormTests: XCTestCase {
         func brightness(_ image: [UInt8]) -> Int {
             stride(from: 0, to: image.count, by: 16).reduce(0) { $0 + Int(image[$1 + 3]) }
         }
-        XCTAssertGreaterThan(brightness(loud), brightness(quiet))
+        XCTAssertGreaterThan(brightness(quiet), 0)
+        XCTAssertGreaterThan(brightness(loud), brightness(quiet) * 2)
         XCTAssertGreaterThan(brightness(pixels), brightness(dim) * 2)
         XCTAssertNotEqual(pixels, try render(renderer, parameters(2.4)))
         XCTAssertNotEqual(pixels, try render(renderer, parameters(1.2, phase: "Transcribing")))
+    }
+
+    func testVoiceGateAndAttackDecay() {
+        XCTAssertEqual(VoiceLevel.response(to: -60), 0)
+        XCTAssertEqual(VoiceLevel.response(to: -44.5), 0)
+        XCTAssertEqual(VoiceLevel.response(to: -32.25), 0.5)
+        XCTAssertEqual(VoiceLevel.response(to: -20), 1)
+        XCTAssertEqual(VoiceLevel.response(to: -.infinity), 0)
+        let attacked = VoiceLevel.follow(0, target: 1, seconds: 0.05)
+        let decayed = VoiceLevel.follow(1, target: 0, seconds: 0.05)
+        XCTAssertGreaterThan(attacked, 0.65)
+        XCTAssertGreaterThan(decayed, 1 - attacked)
     }
 
     @MainActor func testMarginsPreserveLegacyGeometryAndRoundTripIndependently() throws {

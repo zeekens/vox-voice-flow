@@ -52,8 +52,8 @@ import Carbon
         modifiers: () -> CGEventFlags, post: () -> Bool
     ) async throws -> Outcome {
         guard allowed else { return .needsAccess }
-        for _ in 0..<20 {
-            try await Task.sleep(for: .milliseconds(25))
+        for attempt in 0..<20 {
+            try await Task.sleep(for: .milliseconds(attempt == 0 ? 15 : 25))
             guard clipboardUnchanged() else { return .clipboardChanged }
             guard targetActive() else { return .focusChanged }
             if modifiers().intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand]).isEmpty {
@@ -69,15 +69,20 @@ import Carbon
     private var refs = [EventHotKeyRef]()
     private var handler: EventHandlerRef?
     private var monitors = [Any]()
-    private var tap: CFMachPort?
+    private var tap: ShortcutTap?
+    private var mouseTap: ShortcutTap?
+    private var releaseWatch: Task<Void, Never>?
+    private var dedicatedMouseKey: String?
     private var shortcuts = [DictationShortcut]()
     private var press = ShortcutPress()
     var action: (DictationShortcut, ShortcutPress.Action) -> Void = { _, _ in }
     var open: () -> Void = {}
     var windowKey: (NSEvent) -> Bool = { _ in false }
-    var globalModifiers: Bool { tap.map(CGEvent.tapIsEnabled) ?? false }
+    var globalModifiers: Bool { tap?.enabled == true }
 
     func reset() {
+        releaseWatch?.cancel()
+        releaseWatch = nil
         let shortcut = press.current
         if let result = press.reset(), let shortcut { action(shortcut, result) }
     }
@@ -87,8 +92,11 @@ import Carbon
 
     func uninstall() {
         reset()
-        if let tap { CFMachPortInvalidate(tap) }
+        tap?.stop()
         tap = nil
+        mouseTap?.stop()
+        mouseTap = nil
+        dedicatedMouseKey = nil
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
         for ref in refs { UnregisterEventHotKey(ref) }
@@ -164,7 +172,15 @@ import Carbon
                     : "Allow Input Monitoring to use right-side modifier keys in other apps.").localized)
         }
 
-        // Mouse buttons are independent of keyboard and paste permissions.
+        // Input can still be monitored if macOS permits observation only.
+        if Config.mouseKeys.contains(c.toggleHotkey), ![c.pttKey, c.pttKey2].contains(c.toggleHotkey) {
+            dedicatedMouseKey = c.toggleHotkey
+            if CGPreflightPostEventAccess() { installMouseTap() }
+            if mouseTap == nil {
+                warnings.append(
+                    "Allow Vox to control other apps to suppress the mouse button’s usual action.".localized)
+            }
+        }
         let mouse: NSEvent.EventTypeMask = [.otherMouseDown, .otherMouseUp]
         if useMouse {
             if let global = NSEvent.addGlobalMonitorForEvents(
@@ -190,7 +206,9 @@ import Carbon
                 switch event.type {
                 case .flagsChanged: self.modifier(event.keyCode, flags: UInt64(event.modifierFlags.rawValue))
                 case .leftMouseDown, .rightMouseDown: self.press.mouseDown()
-                case .otherMouseDown, .otherMouseUp: self.mouseButton(event)
+                case .otherMouseDown, .otherMouseUp:
+                    self.mouseButton(event)
+                    if self.dedicatedMouseKey == "mouse\(event.buttonNumber + 1)" { return nil }
                 case .keyDown:
                     if !self.globalModifiers { self.cancelModifierChord() }
                     if self.windowKey(event) { return nil }
@@ -204,36 +222,33 @@ import Carbon
         return warnings.joined(separator: " ")
     }
 
+    private func installMouseTap() {
+        guard let key = dedicatedMouseKey, let button = Config.mouseKeys.firstIndex(of: key),
+            let shortcut = shortcuts.first(where: { $0.key == key })
+        else { return }
+        mouseTap = ShortcutTap(button: Int64(button + 2)) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .disabled: reset()
+            case .dedicatedMouse(let down):
+                if down { press.mouseDown() }
+                handle(shortcut, down: down)
+            default: break
+            }
+        }
+    }
+
     private func installModifierTap() {
-        // Only flags identify the modifier. Other events disarm a pending
-        // tap without inspecting typed characters or mouse locations.
-        let events: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        let port = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-            eventsOfInterest: mask,
-            callback: { _, type, event, context in
-                guard let context else { return Unmanaged.passUnretained(event) }
-                let object = Unmanaged<Hotkeys>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated {
-                    switch type {
-                    case .tapDisabledByTimeout, .tapDisabledByUserInput:
-                        object.reset()
-                        if let tap = object.tap { CGEvent.tapEnable(tap: tap, enable: true) }
-                    case .keyDown: object.cancelModifierChord()
-                    case .leftMouseDown, .rightMouseDown, .otherMouseDown: object.press.mouseDown()
-                    case .flagsChanged:
-                        let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
-                        object.modifier(code, flags: event.flags.rawValue)
-                    default: break
-                    }
-                }
-                return Unmanaged.passUnretained(event)
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-        guard let port, let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return }
-        tap = port
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
+        tap = ShortcutTap { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .disabled: reset()
+            case .keyDown: cancelModifierChord()
+            case .click: press.mouseDown()
+            case .flags(let code, let flags): modifier(code, flags: flags)
+            default: break
+            }
+        }
     }
 
     private func cancelModifierChord() {
@@ -257,6 +272,48 @@ import Carbon
         handle(shortcut, down: event.type == .otherMouseDown)
     }
     private func handle(_ shortcut: DictationShortcut, down: Bool) {
-        if let result = press.handle(shortcut, down: down) { action(shortcut, result) }
+        let previous = press.current
+        let result = press.handle(shortcut, down: down)
+        if previous != press.current {
+            releaseWatch?.cancel()
+            releaseWatch = nil
+            if down { watchRelease(shortcut) }
+        }
+        if let result { action(shortcut, result) }
+    }
+
+    // Only poll while a shortcut is down. Two consecutive up samples let
+    // normal key-up callbacks win, including an intentional modifier tap.
+    private func watchRelease(_ shortcut: DictationShortcut) {
+        let held: () -> Bool
+        if let button = Config.mouseKeys.firstIndex(of: shortcut.key),
+            let number = CGMouseButton(rawValue: UInt32(button + 2))
+        {
+            held = { CGEventSource.buttonState(.hidSystemState, button: number) }
+        } else {
+            guard CGPreflightListenEventAccess() else { return }
+            if let modifier = DictationShortcut.modifiers.values.first(where: { $0.key == shortcut.key }) {
+                held = { CGEventSource.flagsState(.hidSystemState).rawValue & modifier.bit != 0 }
+            } else if let combo = Shortcut(shortcut.key) {
+                held = { CGEventSource.keyState(.hidSystemState, key: CGKeyCode(combo.code)) }
+            } else {
+                return
+            }
+        }
+        releaseWatch = Task { [weak self] in
+            var missed = false
+            while self?.press.current == shortcut {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard let self, press.current == shortcut else { return }
+                if held() {
+                    missed = false
+                } else if missed {
+                    if let action = press.recoverRelease() { self.action(shortcut, action) }
+                    return
+                } else {
+                    missed = true
+                }
+            }
+        }
     }
 }

@@ -127,7 +127,7 @@ final class StormRenderer: Sendable {
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let sample = simulateVoice ? 0.45 + 0.33 * sin(age * 4.6) + 0.18 * sin(age * 8.1) : meter
         let target = listening && !reduce ? sample : 0
-        voice += (target - voice) * (1 - exp(-dt * (target > voice ? 16 : 5)))
+        voice = simulateVoice ? VoiceLevel.follow(voice, target: target, seconds: dt) : target
         if !reduce {
             age += dt
             time += dt * (listening ? 0.78 + voice * 0.68 : 0.54)

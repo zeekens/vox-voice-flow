@@ -160,12 +160,49 @@ final class SessionTests: XCTestCase {
         // The old release exception was based on wall time, independent of
         // the recorder's duration. Keep the fake meter loud through that window.
         try await Task.sleep(for: .seconds(9))
-        XCTAssertGreaterThan(s.level, 0.5)
+        XCTAssertGreaterThan(s.voice.level, 0.5)
         s.hold(false)
         XCTAssertEqual(s.phase, "Transcribing")
         try await waitForPhase("Idle", session: s)
         XCTAssertEqual(delivered, ["Hej Superwhisper"])
         XCTAssertEqual(s.ledger.history.count, 1)
+    }
+
+    @MainActor func testFailedSettingsWriteKeepsOriginalAndAllowsRetry() throws {
+        let s = try session()
+        let original = s.config
+        var edited = original
+        edited.modes[0].name = "Edited mode"
+        let url = root.appending(path: "config.json")
+        let bytes = try Data(contentsOf: url)
+        try Data("invalid".utf8).write(to: url)
+        XCTAssertFalse(s.saveConfig(edited))
+        XCTAssertTrue(s.isError)
+        XCTAssertEqual(s.config, original)
+        XCTAssertEqual(try Data(contentsOf: url), Data("invalid".utf8))
+        try bytes.write(to: url)
+        XCTAssertTrue(s.saveConfig(edited))
+        XCTAssertFalse(s.isError)
+        XCTAssertTrue(s.message.isEmpty)
+        XCTAssertEqual(s.config, edited)
+        XCTAssertEqual(try s.store.config(), edited)
+        s.report("Microphone disconnected.", error: true)
+        XCTAssertTrue(s.saveConfig(original))
+        XCTAssertEqual(s.message, "Microphone disconnected.")
+    }
+
+    @MainActor func testCLIToggleDuringTranscriptionCancelsWithoutDelivering() async throws {
+        let s = try session()
+        _ = try await s.handle(["command": "start"])
+        _ = try await s.handle(["command": "stop"])
+        XCTAssertEqual(s.phase, "Transcribing")
+        let response = try await s.handle(["command": "toggle"])
+        XCTAssertEqual(response.string("phase"), "Idle")
+        XCTAssertEqual(s.message, "Cancelled")
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertNil(s.lastDelivery)
+        XCTAssertTrue(try s.store.ledger().history.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: s.store.runtime.path).isEmpty)
     }
 
     @MainActor func testPreferencesMergeBeforeCLIReload() throws {
@@ -264,6 +301,25 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(s.phase, "Idle")
         XCTAssertEqual(s.message, "Cancelled")
     }
+    @MainActor func testCancelDuringAuthorizationCannotStartLateRecording() async throws {
+        var pending: CheckedContinuation<Bool, Never>?
+        let microphone = Microphone(
+            authorize: { await withCheckedContinuation { pending = $0 } },
+            make: { _ in
+                XCTFail("Cancelled permission request started a recorder")
+                throw VoxError("Unexpected capture")
+            })
+        let s = Session(store: Store(root: root), microphone: microphone)
+        try s.start()
+        for _ in 0..<100 where pending == nil { await Task.yield() }
+        let response = try XCTUnwrap(pending)
+        s.cancel()
+        response.resume(returning: true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(s.active)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.store.runtime.path))
+    }
+
     @MainActor func testDeniedMic() async throws {
         let s = try session(authorized: false)
         try s.start()

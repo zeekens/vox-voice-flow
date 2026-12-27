@@ -79,6 +79,7 @@ struct Preferences: View {
         }
         if c.transcriptionBackend == "apple" {
             Section("On-device speech") {
+                modelRate("apple", session.ledger.appleSpeechModel(language: c.language), audio: true)
                 ForEach(["en", "sv"], id: \.self) { lang in
                     HStack {
                         Text(Config.labels[lang]!.localized)
@@ -112,16 +113,26 @@ struct Preferences: View {
         if [c.transcriptionBackend, c.postProcessBackend].contains("agy") {
             Section("Antigravity CLI") {
                 TextField("Model", text: $session.config.agyModel)
+                modelRate("agy", c.agyModel, audio: c.transcriptionBackend == "agy")
                 Text("Requires a signed-in agy CLI with access to the staged audio.").foregroundStyle(.secondary)
             }
         }
         if c.postProcessBackend == "codex" {
-            Section("Codex CLI") { TextField("Model", text: $session.config.codexModel, prompt: Text("CLI default")) }
+            Section("Codex CLI") {
+                TextField("Model", text: $session.config.codexModel, prompt: Text("CLI default"))
+                modelRate("codex", c.codexModel, audio: false)
+            }
+        }
+        if c.transcriptionBackend == "superwhisper" {
+            Section("Superwhisper CLI") {
+                modelRate("superwhisper", "superwhisper", audio: true)
+            }
         }
         if c.transcriptionBackend == "custom" {
             Section("Custom speech command") {
                 TextField("Command", text: $session.config.customSttCommand, prompt: Text("whisper-cli -f {audio}"))
                     .font(.body.monospaced())
+                modelRate("custom", "custom", audio: true)
                 Text(
                     "Runs through /bin/sh. Use {audio} for the filename and print the transcript to stdout. Only enter trusted commands."
                 ).foregroundStyle(.secondary)
@@ -139,6 +150,11 @@ struct Preferences: View {
             }
         }
     }
+    private func modelRate(_ backend: String, _ model: String, audio: Bool) -> some View {
+        let billing = Billing.forBackend(backend, config: session.config)
+        return ModelRateView(summary: session.modelSummary(backend, model, audio: audio, billing: billing))
+    }
+
     private func modePicker(_ mode: Binding<ShortcutMode?>, fallback: ShortcutMode, label: LocalizedStringKey)
         -> some View
     {
@@ -179,7 +195,7 @@ struct Preferences: View {
             try c.set("toggle-hotkey", toggle)
             try c.set("open-hotkey", open)
             try c.validateShortcuts()
-            session.config = c
+            guard session.saveConfig(c) else { return }
             toggle = session.config.toggleHotkey
             open = session.config.openHotkey
         } catch { session.report(error.localizedDescription, error: true) }
@@ -193,6 +209,12 @@ struct Preferences: View {
                 HStack(spacing: 12) {
                     TextField("Key combination", text: $toggle).labelsHidden().multilineTextAlignment(.trailing)
                         .onSubmit(applyKeys)
+                    Menu("Mouse buttons", systemImage: "computermouse") {
+                        ForEach(Config.mouseKeys, id: \.self) { key in
+                            Button((Config.labels[key] ?? key).localized) { toggle = key }
+                        }
+                    }.labelStyle(.iconOnly).menuIndicator(.hidden)
+                        .help("Choose a mouse button for dictation.")
                     modePicker($session.config.toggleHotkeyMode, fallback: .toggle, label: "Key combination")
                         .disabled(session.config.toggleHotkey == "none")
                 }
@@ -232,27 +254,19 @@ struct Preferences: View {
         Section("Delivery") {
             Toggle("Auto-paste into the active app", isOn: $session.config.autoPaste)
             Toggle("Show notifications when the border is off", isOn: $session.config.notifyOnEvents)
-            Toggle(
-                "Start in the menu bar at login",
-                isOn: Binding(
-                    get: { session.config.launchAtStartup },
-                    set: { value in
-                        do {
-                            try CLI.login(value)
-                            session.config.launchAtStartup = value
-                        } catch { session.report(error.localizedDescription, error: true) }
-                    }))
-            if SMAppService.mainApp.status == .requiresApproval {
-                Button("Open Login Items", action: SMAppService.openSystemSettingsLoginItems)
-            }
-            if session.config.autoPaste {
+            if session.config.autoPaste || Config.mouseKeys.contains(session.config.toggleHotkey) {
                 HStack {
-                    Label("Auto-paste permission", systemImage: "doc.on.clipboard")
+                    Label(
+                        session.config.autoPaste ? "Auto-paste permission" : "Mouse shortcut permission",
+                        systemImage: "hand.raised"
+                    )
                     Spacer()
                     if session.pasteAllowed {
                         Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
                     } else {
-                        Button("Allow auto-paste", action: session.requestPasteAccess)
+                        Button(
+                            session.config.autoPaste ? "Allow auto-paste" : "Allow mouse shortcut control",
+                            action: session.requestPasteAccess)
                     }
                 }
                 if !session.pasteAllowed {
@@ -265,6 +279,24 @@ struct Preferences: View {
                         Text("If Vox is already on, remove it from this list and add Vox from Applications again.")
                     }.foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+            }
+        }
+        Section("Menu bar") {
+            Toggle("Show Vox in the menu bar", isOn: $session.config.showsMenuBarIcon)
+            Text("Minimize to the menu bar, then choose Open Vox from the waveform icon.")
+                .foregroundStyle(.secondary)
+            Toggle(
+                "Start Vox at login",
+                isOn: Binding(
+                    get: { session.config.launchAtStartup },
+                    set: { value in
+                        do {
+                            try CLI.login(value)
+                            session.config.launchAtStartup = value
+                        } catch { session.report(error.localizedDescription, error: true) }
+                    }))
+            if SMAppService.mainApp.status == .requiresApproval {
+                Button("Open Login Items", action: SMAppService.openSystemSettingsLoginItems)
             }
         }
     }
@@ -335,6 +367,16 @@ struct APISettings: View {
     @State private var total = 0
 
     private var scope: ModelProbe.Scope { .init(provider, config: session.config) }
+    private var billing: Billing { Billing.forBackend(provider, config: session.config) }
+    private func summary(_ name: String) -> ModelStats.Summary {
+        session.modelSummary(provider, name, audio: scope.audio, billing: billing)
+    }
+    private var postProcessRate: String? {
+        guard scope.audio, scope.text, billing.path == .meteredAPI,
+            let pricing = ModelPricing.lookup(billing.provider, model), !pricing.audioOnly
+        else { return nil }
+        return String(format: "Text post-processing Probe rate %@.".localized, pricing.hint(audioInput: false))
+    }
     private var report: ModelProbe.Report? {
         guard token.isEmpty, let result = session.modelReports[provider], result.scope == scope else { return nil }
         return result
@@ -359,14 +401,16 @@ struct APISettings: View {
                 if let report, !report.models.isEmpty {
                     Menu("Models") {
                         ForEach(report.models, id: \.self) { name in
+                            let stats = summary(name)
+                            let title = name + " · " + stats.estimate.summary + " · " + stats.latency.label
                             Button {
                                 guard validateKey(report.credential) else { return }
                                 model = name
                             } label: {
                                 if name == model {
-                                    Label(name, systemImage: "checkmark")
+                                    Label(title, systemImage: "checkmark")
                                 } else {
-                                    Text(verbatim: name)
+                                    Text(verbatim: title)
                                 }
                             }
                         }
@@ -382,6 +426,9 @@ struct APISettings: View {
                 } else if pending == nil {
                     Button("Probe", action: discover).disabled(!token.isEmpty || !saved)
                 }
+            }
+            if !model.trimmed.isEmpty {
+                ModelRateView(summary: summary(model), extraDetail: postProcessRate)
             }
             if let plan = pending {
                 VStack(alignment: .leading, spacing: 8) {
@@ -509,5 +556,49 @@ struct APISettings: View {
             token = ""
             saved = Keys.configured(provider)
         } catch { session.report(error.localizedDescription, error: true) }
+    }
+}
+
+private struct ModelRateView: View {
+    let summary: ModelStats.Summary
+    private var estimate: ModelHourlyEstimate { summary.estimate }
+    private var latency: ModelLatency { summary.latency }
+    var extraDetail: String?
+    @State private var showDetails = false
+
+    private var tint: Color {
+        switch latency.tier {
+        case .fast: .green
+        case .medium: .orange
+        case .slow: .pink
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(estimate.summary).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+            Text(latency.label)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(tint.opacity(0.19), in: Capsule())
+                .fixedSize()
+                .accessibilityLabel("Latency".localized + " " + latency.label)
+                .help(latency.detail)
+            Spacer(minLength: 0)
+            Button("Details") { showDetails.toggle() }
+                .buttonStyle(.borderless)
+                .popover(isPresented: $showDetails, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(estimate.summary).font(.headline)
+                        Text(estimate.details)
+                        if let extraDetail { Text(extraDetail) }
+                        Divider()
+                        Text("\(Text(latency.label).fontWeight(.semibold)) \(latency.detail)")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(16).frame(width: 336)
+                    .foregroundStyle(.primary)
+                }
+        }
     }
 }

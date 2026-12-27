@@ -75,12 +75,28 @@ struct Rule: Codable, Equatable {
     }
 }
 
+enum ModelID {
+    // All four providers accept bare IDs. CLI defaults may also be empty.
+    static func valid(_ value: String, allowEmpty: Bool = false) -> Bool {
+        if value.isEmpty { return allowEmpty }
+        return value.utf8.count <= 128
+            && value.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._:/@-]*\z"#, options: .regularExpression) != nil
+    }
+
+    static func checked(_ input: String, allowEmpty: Bool = false) throws -> String {
+        let value = input.trimmed
+        guard valid(value, allowEmpty: allowEmpty) else { throw VoxError("Invalid model ID.") }
+        return value
+    }
+}
+
 struct Config: Codable, Equatable {
     static let speech = ["apple", "openai", "gemini", "agy", "superwhisper", "custom"]
     static let post = ["none", "apple", "gemini", "agy", "codex"]
     static let languages = ["auto", "en", "sv"]
+    static let mouseKeys = ["mouse3", "mouse4", "mouse5"]
     static let singleKeys =
-        ["none", "rcmd", "ralt", "rctrl", "rshift", "mouse3", "mouse4", "mouse5"] + (13...20).map { "f\($0)" }
+        ["none", "rcmd", "ralt", "rctrl", "rshift"] + mouseKeys + (13...20).map { "f\($0)" }
     static let labels = [
         "apple": "Apple · On device", "openai": "OpenAI API", "gemini": "Gemini API", "agy": "Antigravity CLI",
         "codex": "Codex CLI", "superwhisper": "Superwhisper CLI", "custom": "Custom command", "none": "None",
@@ -120,6 +136,12 @@ struct Config: Codable, Equatable {
     var pttKey2Mode: ShortcutMode?
     var toggleHotkeyMode: ShortcutMode?
     var launchAtStartup = false
+    // Older preferences always showed the menu bar icon.
+    var menuBarIcon: Bool?
+    var showsMenuBarIcon: Bool {
+        get { menuBarIcon ?? true }
+        set { menuBarIcon = newValue }
+    }
     var modes = Mode.defaults
     var vocabularyTerms = ["Omarchy", "Superwhisper", "Antigravity", "Hyprland", "Codex"]
     var replacements = [Rule(from: "super whisper", to: "Superwhisper"), Rule(from: "anti-gravity", to: "Antigravity")]
@@ -166,7 +188,12 @@ struct Config: Codable, Equatable {
             lines.append("Transcribe the audio. If unintelligible or silent, return exactly [no speech].")
         }
         lines.append("Return only the resulting text without commentary, enclosing quotes or code fences.")
-        if let text { lines.append("<transcript>\n\(text)\n</transcript>") }
+        if let text {
+            let safe = text.replacingOccurrences(
+                of: #"</\s*transcript\s*>"#, with: NSRegularExpression.escapedTemplate(for: #"<\/transcript>"#),
+                options: [.regularExpression, .caseInsensitive])
+            lines.append("<transcript>\n\(safe)\n</transcript>")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -194,11 +221,13 @@ struct Config: Codable, Equatable {
         case "post": postProcessBackend = try option(Self.post)
         case "mode": activeModeId = try option(modes.map(\.id))
         case "language": language = try option(Self.languages)
-        case "agy-model": agyModel = v
-        case "codex-model": codexModel = v
-        case "gemini-model": geminiModel = v
-        case "openai-model": openaiModel = v
-        case "openai-url": openaiBaseUrl = v
+        case "agy-model": agyModel = try ModelID.checked(v, allowEmpty: true)
+        case "codex-model": codexModel = try ModelID.checked(v, allowEmpty: true)
+        case "gemini-model": geminiModel = try ModelID.checked(v)
+        case "openai-model": openaiModel = try ModelID.checked(v)
+        case "openai-url":
+            _ = try WebService.endpoint(v)
+            openaiBaseUrl = v
         case "custom-stt-command", "custom": customSttCommand = v
         case "glow": borderGlow = try flag()
         case "glow-intensity": glowIntensity = try number(0.1...1, percent: 1)
@@ -212,6 +241,7 @@ struct Config: Codable, Equatable {
         case "auto-paste": autoPaste = try flag()
         case "notify": notifyOnEvents = try flag()
         case "launch-at-startup": launchAtStartup = try flag()
+        case "menu-bar-icon": showsMenuBarIcon = try flag()
         case "ptt-key", "ptt-key-2":
             let keyName = v == "rwin" ? "rcmd" : try option(Self.singleKeys)
             if key == "ptt-key" { pttKey = keyName } else { pttKey2 = keyName }
@@ -227,11 +257,19 @@ struct Config: Codable, Equatable {
                 if key == "toggle-hotkey" { toggleHotkey = v } else { openHotkey = v }
                 return
             }
+            if key == "toggle-hotkey", Self.mouseKeys.contains(v.lowercased()) {
+                toggleHotkey = v.lowercased()
+                return
+            }
             guard let shortcut = Shortcut(v) else { throw invalid }
             if key == "toggle-hotkey" { toggleHotkey = shortcut.name } else { openHotkey = shortcut.name }
         default: throw VoxError("Unknown setting \(key).")
         }
     }
+}
+
+enum UsageStage: String, Codable {
+    case transcription, postprocess
 }
 
 struct Usage: Codable, Identifiable, Equatable {
@@ -244,7 +282,17 @@ struct Usage: Codable, Identifiable, Equatable {
     var outputTokens = 0
     var totalTokens = 0
     var audioSeconds = 0.0
+    var cachedInputTokens: Int?
+    var activeSeconds: Double?
+    var billing: Billing?
+    var stage: UsageStage?
+    var latencyMs: Int?
+    var isAudio: Bool { stage.map { $0 == .transcription } ?? (audioSeconds > 0 || audioInputTokens > 0) }
     var lastUsed = Date().ISO8601Format()
+    var timestampUtcMs: Int64?
+    var eventDateMs: Int64? {
+        timestampUtcMs ?? (try? Date(lastUsed, strategy: .iso8601)).map { Int64($0.timeIntervalSince1970 * 1000) }
+    }
     var id: String { backend + "/" + model }
     mutating func add(_ u: Usage) {
         requests += u.requests
@@ -254,7 +302,8 @@ struct Usage: Codable, Identifiable, Equatable {
         outputTokens += u.outputTokens
         totalTokens += u.totalTokens
         audioSeconds += u.audioSeconds
-        lastUsed = u.lastUsed
+        if let cached = u.cachedInputTokens { cachedInputTokens = (cachedInputTokens ?? 0) + cached }
+        lastUsed = max(lastUsed, u.lastUsed)
     }
 }
 
@@ -277,13 +326,45 @@ struct Entry: Codable, Identifiable, Equatable {
 struct Ledger: Codable {
     var history = [Entry]()
     var usage = [Usage]()
+    static let eventLimit = 5000
+    private(set) var usageEvents: [Usage]?
+    private(set) var latestEvictedUsageMs: Int64?
     mutating func append(_ entry: Entry) {
         history.insert(entry, at: 0)
         if history.count > 500 { history.removeLast(history.count - 500) }
         for u in entry.usages {
-            if let i = usage.firstIndex(where: { $0.id == u.id }) { usage[i].add(u) } else { usage.append(u) }
+            if let i = usage.firstIndex(where: { $0.id == u.id }) {
+                usage[i].add(u)
+            } else {
+                var totals = u
+                totals.billing = nil
+                totals.activeSeconds = nil
+                totals.stage = nil
+                totals.latencyMs = nil
+                usage.append(totals)
+            }
+        }
+        if !entry.usages.isEmpty {
+            if usageEvents == nil { usageEvents = [] }
+            for var event in entry.usages {
+                event.timestampUtcMs = event.eventDateMs
+                usageEvents?.append(event)
+            }
+            let excess = (usageEvents?.count ?? 0) - Self.eventLimit
+            if excess > 0 {
+                // Out-of-order completions can evict a newer event before an older one.
+                if let latest = usageEvents?.prefix(excess).compactMap(\.eventDateMs).max() {
+                    latestEvictedUsageMs = max(latestEvictedUsageMs ?? latest, latest)
+                }
+                usageEvents?.removeFirst(excess)
+            }
         }
         usage.sort { $0.totalTokens > $1.totalTokens }
     }
-    var total: Usage { usage.reduce(into: Usage(backend: "", model: "", requests: 0)) { $0.add($1) } }
+    mutating func resetUsage() {
+        usage.removeAll()
+        usageEvents = nil
+        latestEvictedUsageMs = nil
+    }
+    var total: Usage { usage.reduce(into: .empty) { $0.add($1) } }
 }
