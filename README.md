@@ -4,7 +4,7 @@
 
 | Platform | Get Vox | Toggle |
 | --- | --- | --- |
-| **macOS 26+** · Apple silicon | [Mac ZIP](https://github.com/zeekens/vox-voice-flow/releases/download/mac-v1.4.0/Vox-arm64.zip) · [Mac guide](https://github.com/zeekens/vox-voice-flow/blob/macos/README.md) | <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Space</kbd> |
+| **macOS 26+** · Apple silicon | [Mac ZIP](https://github.com/zeekens/vox-voice-flow/releases/download/mac-v1.5.1/Vox-arm64.zip) · [Mac guide](https://github.com/zeekens/vox-voice-flow/blob/macos/README.md) | <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Space</kbd> |
 | **Windows 10/11** · x64 | [Windows ZIP](https://github.com/zeekens/vox-voice-flow/releases/download/windows-v0.2.0/vox-0.2.0-windows-x64.zip) · [Setup](docs/desktop.md#windows) | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> |
 | **Linux** · Wayland / Omarchy | [Build from source](docs/desktop.md#linux) | Bind `vox toggle` |
 
