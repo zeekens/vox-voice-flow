@@ -7,7 +7,7 @@ enum BillingPath: String, Codable {
     case local, unknown
 }
 
-struct Billing: Codable, Equatable {
+struct Billing: Codable, Hashable {
     var path: BillingPath
     var provider: String?
 

@@ -141,7 +141,8 @@ import SwiftUI
                 } else {
                     Image(
                         systemName: title == "Error"
-                            ? "exclamationmark.triangle.fill" : title == "Completed" ? "checkmark.circle.fill" : "waveform"
+                            ? "exclamationmark.triangle.fill"
+                            : title == "Completed" ? "checkmark.circle.fill" : "waveform"
                     ).foregroundStyle(Color(nsColor: tint))
                 }
                 Text(title.localized).bold()

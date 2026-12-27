@@ -112,6 +112,23 @@ final class HardeningTests: XCTestCase {
         }
     }
 
+    func testCancellingPartialResponseStopsRequest() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ChunkProtocol.self]
+        cfg.timeoutIntervalForResource = 3
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let service = WebService(config: Config(), session: session, key: { _ in "fixture" })
+        let started = expectation(forNotification: ChunkProtocol.partial, object: nil)
+        let task = Task { try await service.catalog("openai") }
+        await fulfillment(of: [started], timeout: 1)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled catalog returned a response")
+        } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
     func testRejectOversizedAudioBeforeAccessingKey() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
         try Data().write(to: file)
@@ -188,6 +205,7 @@ final class HardeningTests: XCTestCase {
 }
 
 private final class ChunkProtocol: URLProtocol {
+    static let partial = Notification.Name("ChunkProtocol.partial")
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -197,6 +215,10 @@ private final class ChunkProtocol: URLProtocol {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         for _ in 0..<20 {
             client?.urlProtocol(self, didLoad: Data(repeating: 65, count: 1024))
+        }
+        if url.lastPathComponent == "models" {
+            NotificationCenter.default.post(name: Self.partial, object: nil)
+            return
         }
         if url.lastPathComponent == "over" { client?.urlProtocol(self, didLoad: Data([65])) }
         client?.urlProtocolDidFinishLoading(self)

@@ -74,3 +74,56 @@ struct ModelLatency {
         }
     }
 }
+
+// Owned by one session and discarded when its ledger changes. Group the
+// event window once, instead of scanning it twice for every picker row.
+struct ModelStats {
+    struct Summary {
+        let estimate: ModelHourlyEstimate
+        let latency: ModelLatency
+    }
+    private struct Key: Hashable {
+        let backend: String
+        let model: String
+        let audio: Bool
+    }
+    private struct Quote: Hashable {
+        let key: Key
+        let billing: Billing
+    }
+    private var groups: [Key: [Usage]]?
+    private var summaries = [Quote: Summary]()
+
+    mutating func summary(_ backend: String, _ model: String, audio: Bool, billing: Billing, ledger: Ledger) -> Summary
+    {
+        let key = Key(backend: backend, model: model.trimmed.lowercased(), audio: audio)
+        let quote = Quote(key: key, billing: billing)
+        if let saved = summaries[quote] { return saved }
+        if groups == nil {
+            groups = Dictionary(grouping: ledger.usageEvents ?? []) {
+                Key(backend: $0.backend, model: $0.model.trimmed.lowercased(), audio: $0.isAudio)
+            }
+        }
+        let events = groups?[key] ?? []
+        let result = Summary(
+            estimate: ModelHourlyEstimate.calculate(
+                backend: backend, model: model, audio: audio, billing: billing, events: events),
+            latency: ModelLatency.estimate(backend: backend, model: model, audio: audio, events: events))
+        // A manually typed model can generate a different key per keystroke.
+        if summaries.count >= 64 { summaries.removeAll(keepingCapacity: true) }
+        summaries[quote] = result
+        return result
+    }
+}
+
+extension Ledger {
+    func appleSpeechModel(language: String) -> String {
+        let match = usageEvents?.last(where: { event in
+            guard event.backend == "apple", event.isAudio else { return false }
+            if language == "auto" { return true }
+            let locale = event.model.components(separatedBy: " · ").last ?? ""
+            return locale.prefix(while: { $0 != "_" && $0 != "-" }) == language
+        })
+        return match?.model ?? "Dictation · " + language
+    }
+}

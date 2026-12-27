@@ -1,12 +1,34 @@
 import Darwin
 import Foundation
 import Security
+import Synchronization
+
+// Each Store keeps a single decoded snapshot. Compare the actual bytes under
+// the existing writer lock, so a CLI edit or a same-size replacement always wins.
+private final class JSONSnapshot<Value: Sendable>: Sendable {
+    private let cached = Mutex<(data: Data, value: Value)?>(nil)
+
+    func matching(_ data: Data) -> Value? {
+        cached.withLock { snapshot in
+            guard let snapshot, snapshot.data == data else { return nil }
+            return snapshot.value
+        }
+    }
+
+    func remember(_ value: Value, data: Data) {
+        // Avoid keeping a second copy of unusually large imported histories.
+        cached.withLock { $0 = data.count <= 8 * 1024 * 1024 ? (data, value) : nil }
+    }
+
+    func clear() { cached.withLock { $0 = nil } }
+}
 
 struct Store {
     static let main = Store()
     let configRoot: URL
     let dataRoot: URL
     let runtime: URL
+    private let ledgerSnapshot = JSONSnapshot<Ledger>()
 
     init(root: URL? = nil, env: [String: String] = ProcessInfo.processInfo.environment) {
         let base = root ?? URL.applicationSupportDirectory.appending(path: "Vox")
@@ -40,17 +62,34 @@ struct Store {
         return url
     }
 
-    private func read<T: Codable>(_ file: URL, or empty: T) throws -> T {
-        guard FileManager.default.fileExists(atPath: file.path) else { return empty }
-        return try JSONDecoder().decode(T.self, from: Data(contentsOf: file))
+    private func read<T: Decodable & Sendable>(
+        _ file: URL, or empty: T, snapshot: JSONSnapshot<T>? = nil
+    ) throws -> T {
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            snapshot?.clear()
+            return empty
+        }
+        let data = try Data(contentsOf: file)
+        if let cached = snapshot?.matching(data) { return cached }
+        let decoded = try JSONDecoder().decode(T.self, from: data)
+        snapshot?.remember(decoded, data: data)
+        return decoded
     }
-    private func update<T: Codable>(_ file: URL, or empty: T, _ change: (inout T) throws -> Void) throws -> T {
+    private struct LockBusy: Error {}
+
+    private func update<T: Codable & Sendable>(
+        _ file: URL, or empty: T, snapshot: JSONSnapshot<T>? = nil, nonblocking: Bool = false,
+        _ change: (inout T) throws -> Void
+    ) throws -> T {
         try Store.prepare(file.deletingLastPathComponent())
         let fd = open(file.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw VoxError("Cannot open the data lock.") }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw VoxError("Cannot lock Vox data.") }
-        var state = try read(file, or: empty)
+        guard flock(fd, nonblocking ? LOCK_EX | LOCK_NB : LOCK_EX) == 0 else {
+            if nonblocking && errno == EWOULDBLOCK { throw LockBusy() }
+            throw VoxError("Cannot lock Vox data.")
+        }
+        var state = try read(file, or: empty, snapshot: snapshot)
         try change(&state)
         let data = try JSONEncoder().encode(state)
         let temp = file.deletingLastPathComponent().appending(path: UUID().uuidString)
@@ -60,14 +99,61 @@ struct Store {
             throw VoxError("Cannot create private data file.")
         }
         try data.write(to: temp)
+        if nonblocking { try Task.checkCancellation() }
         guard rename(temp.path, file.path) == 0 else { throw VoxError("Cannot save \(file.lastPathComponent).") }
+        snapshot?.remember(state, data: data)
         return state
     }
 
     private var configFile: URL { configRoot.appending(path: "config.json") }
     private var ledgerFile: URL { dataRoot.appending(path: "ledger.json") }
     func config() throws -> Config { try read(configFile, or: Config()) }
-    func ledger() throws -> Ledger { try read(ledgerFile, or: Ledger()) }
+    func ledger() throws -> Ledger { try read(ledgerFile, or: Ledger(), snapshot: ledgerSnapshot) }
+
+    // Read-only projections keep CLI status/history independent of thousands
+    // of usage events. Only the full Ledger ever participates in a write.
+    func history(limit: Int) throws -> HistoryPage {
+        guard FileManager.default.fileExists(atPath: ledgerFile.path) else { return HistoryPage() }
+        let decoder = JSONDecoder()
+        decoder.userInfo[HistoryPage.limitKey] = max(0, limit)
+        return try decoder.decode(HistoryPage.self, from: Data(contentsOf: ledgerFile))
+    }
+
+    func usageReport(_ period: UsagePeriod) throws -> UsageReport {
+        let data = try read(ledgerFile, or: UsageData(usage: [], usageEvents: nil))
+        return period.report(totals: data.usage, events: data.usageEvents ?? [])
+    }
+
+    private struct UsageData: Decodable {
+        let usage: [Usage]
+        let usageEvents: [Usage]?
+    }
+
+    struct HistoryPage: Decodable {
+        fileprivate static let limitKey = CodingUserInfoKey(rawValue: "historyLimit")!
+        private enum CodingKeys: CodingKey { case history }
+        private(set) var count = 0
+        private(set) var items = [Entry]()
+
+        fileprivate init() {}
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            var history = try fields.nestedUnkeyedContainer(forKey: .history)
+            let limit = decoder.userInfo[Self.limitKey] as? Int ?? 0
+            // JSONDecoder exposes the array size without decoding each transcript.
+            if let size = history.count {
+                count = size
+                for _ in 0..<min(size, limit) { items.append(try history.decode(Entry.self)) }
+            } else {
+                while !history.isAtEnd {
+                    let entry = try history.decode(Entry.self)
+                    if count < limit { items.append(entry) }
+                    count += 1
+                }
+            }
+        }
+    }
+
     @discardableResult func configure(_ edit: (inout Config) throws -> Void) throws -> Config {
         try update(configFile, or: Config(), edit)
     }
@@ -98,8 +184,25 @@ struct Store {
             }
         }
     }
+    // A full ledger can take several frames to decode and rewrite. Avoid
+    // blocking the UI or a cooperative executor thread on a competing CLI.
+    @concurrent func append(_ entry: Entry) async throws -> Ledger {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try update(ledgerFile, or: Ledger(), snapshot: ledgerSnapshot, nonblocking: true) {
+                    $0.append(entry)
+                }
+            } catch is LockBusy {
+                guard ContinuousClock.now < deadline else { throw VoxError("Cannot lock Vox data.") }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
     @discardableResult func record(_ edit: (inout Ledger) -> Void) throws -> Ledger {
-        try update(ledgerFile, or: Ledger(), edit)
+        try update(ledgerFile, or: Ledger(), snapshot: ledgerSnapshot, edit)
     }
 }
 

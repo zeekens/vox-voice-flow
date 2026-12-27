@@ -6,51 +6,10 @@ extension Dictionary where Key == String, Value == Any {
     func string(_ name: String) -> String { self[name] as? String ?? "" }
     func object(_ name: String) -> JSON { self[name] as? JSON ?? [:] }
     func objects(_ name: String) -> [JSON] { self[name] as? [JSON] ?? [] }
-    func count(_ names: String...) -> Int { names.lazy.compactMap { self[$0] as? Int }.first ?? 0 }
 }
 struct Output: Codable {
     var text: String
     var usage: Usage
-}
-
-extension Usage {
-    static func tokens(_ data: JSON, backend: String, model: String, duration: Double = 0) -> Usage {
-        var item = Usage(backend: backend, model: model)
-        item.inputTokens = data.count(
-            "input_tokens", "prompt_tokens", "promptTokenCount", "prompt_token_count", "inputTokens")
-        item.outputTokens =
-            data.count(
-                "output_tokens", "completion_tokens", "candidatesTokenCount", "candidates_token_count", "outputTokens")
-            + data.count("thoughtsTokenCount", "thoughts_token_count")
-        item.totalTokens = data.count("total_tokens", "totalTokenCount", "total_token_count", "totalTokens")
-        if item.totalTokens == 0 { item.totalTokens = item.inputTokens + item.outputTokens }
-        let details = data.object("input_token_details")
-        item.audioInputTokens =
-            (details["audio_tokens"] ?? data["audio_tokens"] ?? data["audioInputTokens"]) as? Int ?? 0
-        item.textInputTokens = (details["text_tokens"] ?? data["text_tokens"] ?? data["textInputTokens"]) as? Int ?? 0
-        item.cachedInputTokens =
-            (details["cached_tokens"] as? Int)
-            ?? data.count(
-                "cached_input_tokens", "cached_tokens", "cachedInputTokens", "cachedContentTokenCount",
-                "cached_content_token_count")
-        for part in data.objects("promptTokensDetails") + data.objects("prompt_tokens_details") {
-            if part.string("modality") == "AUDIO" { item.audioInputTokens += part.count("tokenCount", "token_count") }
-            if part.string("modality") == "TEXT" { item.textInputTokens += part.count("tokenCount", "token_count") }
-        }
-        if backend == "codex" { item.textInputTokens = max(0, item.inputTokens - (item.cachedInputTokens ?? 0)) }
-        let reported = data["seconds"] as? Double ?? 0
-        item.audioSeconds = reported > 0 ? reported : duration
-        return item
-    }
-}
-
-final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
 }
 
 struct WebService {
@@ -180,23 +139,8 @@ struct WebService {
         }
     }
 
-    // Count each decoded byte once, even for compressed or chunked responses.
-    // URLSession.data(for:) would buffer the full body before we could enforce a limit.
     func response(_ request: URLRequest, provider: String, limit: Int = maxReplyBytes) async throws -> Data {
-        let (bytes, reply) = try await session.bytes(for: request, delegate: NoRedirect())
-        defer { bytes.task.cancel() }
-        guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw HTTPFailure(provider: provider, status: (reply as? HTTPURLResponse)?.statusCode ?? 0)
-        }
-        let oversized = VoxError("The \(provider) response is too large.")
-        guard reply.expectedContentLength <= limit else { throw oversized }
-        var data = Data()
-        if reply.expectedContentLength > 0 { data.reserveCapacity(Int(reply.expectedContentLength)) }
-        for try await byte in bytes {
-            guard data.count < limit else { throw oversized }
-            data.append(byte)
-        }
-        return data
+        try await BoundedResponse.load(request, session: session, provider: provider, limit: limit)
     }
 
     func catalog(_ provider: String) async throws -> JSON {
@@ -286,10 +230,10 @@ struct WebService {
             type: "multipart/form-data; boundary=\(boundary)")
         let text = json.string("text")
         if Self.echo(text, hints: hints) { throw VoxError.silent }
-        let reportedDuration = json["duration"] as? Double ?? 0
+        let reportedDuration = Usage.reportedSeconds(json["duration"], fallback: duration)
         var usage = Usage.tokens(
             json.object("usage"), backend: "openai", model: model,
-            duration: reportedDuration > 0 ? reportedDuration : duration)
+            duration: reportedDuration)
         usage.billing = Billing.forBackend("openai", config: config)
         return Output(text: text, usage: usage)
     }

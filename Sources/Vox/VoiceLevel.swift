@@ -13,12 +13,21 @@ enum VoiceLevel {
     }
 }
 
-@MainActor final class VoiceMeter: ObservableObject {
-    @Published var level = 0.0
+// SwiftUI observes level and elapsed independently. Meter ticks must not
+// invalidate the whole session, including history, settings and pricing.
+@MainActor @Observable final class VoiceMeter {
+    var level = 0.0
+    var elapsed = 0
+    var time: String { String(format: "%d:%02d", elapsed / 60, elapsed % 60) }
+
+    func sample(power: Float, time: TimeInterval) {
+        level = VoiceLevel.follow(level, target: VoiceLevel.response(to: Double(power)), seconds: 0.05)
+        if let seconds = Int(exactly: time.rounded(.down)), seconds >= 0, seconds != elapsed { elapsed = seconds }
+    }
 }
 
 struct VoiceBars: View {
-    @ObservedObject var meter: VoiceMeter
+    let meter: VoiceMeter
     var preview: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -41,7 +50,7 @@ struct VoiceBars: View {
 struct LogoLightning: View {
     var listening: Bool
     var busy: Bool
-    var level: Double
+    let meter: VoiceMeter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -50,7 +59,7 @@ struct LogoLightning: View {
                 if !reduceMotion && (listening || busy) {
                     TimelineView(.animation(minimumInterval: 1 / 24)) { tick in
                         let time = tick.date.timeIntervalSinceReferenceDate
-                        let energy = listening ? level : 0.11 + 0.09 * sin(time * 4)
+                        let energy = listening ? meter.level : 0.11 + 0.09 * sin(time * 4)
                         Canvas { context, size in
                             var bolt = Path()
                             let scale = size.width

@@ -69,12 +69,20 @@ enum Commands {
             // Only the open descriptor is needed by the child.
             try FileManager.default.removeItem(at: url)
         }
+        // Register before launch so even a short-lived command cannot race
+        // the waiter. Suspend until exit or the deadline instead of polling.
+        let (exit, completion) = AsyncStream<Void>.makeStream()
+        p.terminationHandler = { _ in completion.finish() }
         try p.run()
         defer { stop(p) }
-        let end = ContinuousClock.now.advanced(by: .seconds(timeout))
-        while p.isRunning {
-            if ContinuousClock.now >= end { throw VoxError("\(tool) timed out.") }
-            try await Task.sleep(for: .milliseconds(20))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in exit {} }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw VoxError("\(tool) timed out.")
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
         }
         try Task.checkCancellation()
         guard p.terminationStatus == 0 else {
@@ -128,7 +136,7 @@ enum Commands {
         if usage.totalTokens == 0,
             let range = errorLog.range(of: #"tokens used\s+[0-9,]+"#, options: [.regularExpression, .caseInsensitive])
         {
-            usage.totalTokens = Int(errorLog[range].filter(\.isNumber)) ?? 0
+            usage.totalTokens = Int(UInt32(errorLog[range].filter(\.isNumber)) ?? 0)
         }
         usage.requests = 1
         return Output(text: message, usage: usage)

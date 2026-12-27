@@ -78,7 +78,9 @@ struct CLI {
             decoding: try JSONSerialization.data(
                 withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
-    func emit(_ value: Any, _ display: String) throws { print(try json ? Self.stringify(value) : display) }
+    func emit(_ value: @autoclosure () throws -> Any, _ display: @autoclosure () -> String) throws {
+        print(try json ? Self.stringify(value()) : display())
+    }
 
     static func overrides(_ options: [String: String], config: Config) throws -> Config {
         var c = config
@@ -164,7 +166,7 @@ struct CLI {
             status["guiRunning"] = live != nil
             status["recording"] = false
             status["warmWorkerRunning"] = false
-            status["historyCount"] = try store.ledger().history.count
+            status["historyCount"] = try store.history(limit: 0).count
             status.merge(live ?? [:]) { $1 }
             try emit(
                 status,
@@ -191,7 +193,7 @@ struct CLI {
             guard let limit = Int(options["limit"] ?? "20"), limit >= 0 else {
                 throw VoxError("Invalid history limit.")
             }
-            let items = Array(try store.ledger().history.prefix(limit))
+            let items = try store.history(limit: limit).items
             try emit(
                 Self.encoded(items),
                 items.map { "\($0.timestamp)  \($0.modeName)  \($0.finalText)" }.joined(separator: "\n"))
@@ -206,7 +208,7 @@ struct CLI {
             guard let period = UsagePeriod(rawValue: options["period"] ?? "all") else {
                 throw VoxError("Use --period all, today, 7d or 30d.")
             }
-            let report = try period.report(store.ledger())
+            let report = try store.usageReport(period)
             let total = report.total
             let cost = report.cost
             let models = try report.models.map { row -> JSON in
@@ -259,7 +261,7 @@ struct CLI {
             }
             let target = NSWorkspace.shared.frontmostApplication
             let entry = try await Pipeline(useWorker: true).run(input, config: c)
-            try store.record { $0.append(entry) }
+            _ = try await store.append(entry)
             _ = try? IPC.request(["command": "reload"])
             guard entry.ok else { throw VoxError(entry.error) }
             var result = try Self.encoded(entry) as! JSON

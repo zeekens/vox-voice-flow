@@ -24,17 +24,22 @@ enum UsagePeriod: String, CaseIterable {
     }
 
     func report(_ ledger: Ledger, now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
+        report(totals: ledger.usage, events: ledger.usageEvents ?? [], now: now, calendar: calendar)
+    }
+
+    func report(totals: [Usage], events: [Usage], now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
         let start = cutoff(now: now, calendar: calendar).map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.up)) }
         var models = [String: ModelUsage]()
         var tracked = [UsageKey: Usage]()
 
         func add(_ usage: Usage, billing: Billing) {
-            let model = usage.model.trimmed.isEmpty ? usage.backend : usage.model.trimmed
+            let name = usage.model.trimmed
+            let model = name.isEmpty ? usage.backend : name
             let key = model.lowercased()
             models[key, default: ModelUsage(model)].add(usage, billing: billing)
         }
 
-        for event in ledger.usageEvents ?? [] {
+        for event in events {
             if let start {
                 // Older ledgers have only the ISO 8601 date.
                 let timestamp =
@@ -51,7 +56,7 @@ enum UsagePeriod: String, CaseIterable {
         // All-time counters predate events and survive the event limit.
         // Price only events with attribution and keep the remaining counters once.
         if self == .all {
-            for total in ledger.usage {
+            for total in totals {
                 let remainder = total.subtracting(tracked[UsageKey(total)] ?? .empty)
                 if remainder.requests > 0 || remainder.totalTokens > 0 { add(remainder, billing: .unknown) }
             }

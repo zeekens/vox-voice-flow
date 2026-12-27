@@ -23,9 +23,10 @@ struct KeyCap: View {
     }
 }
 struct WaveArt: View {
-    var level: Double
+    let meter: VoiceMeter
     var live: Bool
     var body: some View {
+        let energy = live ? (0.25 + 1.5 * meter.level) : 1
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let scale = min(1, size.width / 380, size.height / 130)
@@ -44,7 +45,6 @@ struct WaveArt: View {
                 let x = center.x + t * 6.35 * scale
                 let envelope = exp(-t * t / 165)
                 let rhythm = pow(0.5 + 0.5 * cos(t * 0.75), 1.2)
-                let energy = live ? (0.25 + 1.5 * level) : 1
                 let h = min(
                     120,
                     4 + scale * energy
@@ -166,15 +166,20 @@ struct RootView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 9) {
-                LogoLightning(listening: session.listening, busy: session.active && !session.listening, level: session.level)
-                    .frame(width: 40, height: 40)
+                LogoLightning(
+                    listening: session.listening, busy: session.active && !session.listening, meter: session.voice
+                )
+                .frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Vox").font(.system(size: 24, weight: .bold, design: .rounded))
-                    Text(session.listening ? "\("Recording".localized) \(session.time)"
-                        : session.active ? session.phase.localized : "Ready".localized)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(session.active ? Color.iris : Color.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.75)
+                    Text(
+                        session.listening
+                            ? "\("Recording".localized) \(session.voice.time)"
+                            : session.active ? session.phase.localized : "Ready".localized
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(session.active ? Color.iris : Color.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 }
             }.padding(.leading, 7).padding(.bottom, 8)
             HStack(spacing: 6) {

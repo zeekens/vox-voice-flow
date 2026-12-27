@@ -62,7 +62,7 @@ struct HistoryView: View {
     private var welcome: some View {
         VStack(spacing: 12) {
             Spacer(minLength: 0)
-            WaveArt(level: session.level, live: session.listening).frame(
+            WaveArt(meter: session.voice, live: session.listening).frame(
                 minHeight: 95, idealHeight: 150, maxHeight: 175)
             Text(session.active ? LocalizedStringKey(session.phase) : "Ready to dictate").font(
                 .system(size: 26, weight: .semibold, design: .rounded))

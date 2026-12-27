@@ -117,6 +117,8 @@ python3 scripts/smoke.py dist/vox --glow
 
 The script generates `dist/Vox.app`, `dist/vox` and `dist/Vox-arm64.zip`. The default signature is ad hoc for local use. Rebuilding can require renewed permission grants. Set `VOX_SIGN_IDENTITY` to use an installed signing identity. The script does not notarize the app.
 
+Run `python3 scripts/benchmark.py dist/vox` to measure CLI latency offline. To compare builds, pass two executable paths in baseline-first order. The script alternates builds and reports the median of nine timed runs after warmup. It uses a temporary profile with 500 synthetic transcripts, 5,000 usage events, a local transcription stub and a loopback model catalog. These timings include CLI startup and exclude live provider latency.
+
 The smoke test uses temporary stand-ins for online CLIs and temporary settings. Omit `--glow` to skip the visible border. The optional speech test uses the installed English and Swedish models. Generate its two local fixtures with macOS voices as follows.
 
 ```sh

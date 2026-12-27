@@ -103,6 +103,8 @@
 "Recognized terms" = "Genkendte udtryk";
 "Remove" = "Fjern";
 "Replace with" = "Erstat med";
+"1 request" = "1 forespørgsel";
+"%lld requests" = "%lld forespørgsler";
 "Requests" = "Forespørgsler";
 "Requires a signed-in agy CLI with access to the staged audio." = "Kræver login i agy og adgang til lydfilen.";
 "Reset" = "Nulstil";

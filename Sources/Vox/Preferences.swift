@@ -79,10 +79,7 @@ struct Preferences: View {
         }
         if c.transcriptionBackend == "apple" {
             Section("On-device speech") {
-                let model = session.ledger.usageEvents?.last(where: {
-                    $0.backend == "apple" && $0.isAudio && (c.language == "auto" || $0.model.hasSuffix(" · " + c.language))
-                })?.model ?? "Dictation · " + c.language
-                modelRate("apple", model, audio: true)
+                modelRate("apple", session.ledger.appleSpeechModel(language: c.language), audio: true)
                 ForEach(["en", "sv"], id: \.self) { lang in
                     HStack {
                         Text(Config.labels[lang]!.localized)
@@ -154,11 +151,8 @@ struct Preferences: View {
         }
     }
     private func modelRate(_ backend: String, _ model: String, audio: Bool) -> some View {
-        let events = session.ledger.usageEvents ?? []
-        return ModelRateView(
-            estimate: ModelHourlyEstimate.calculate(backend: backend, model: model, audio: audio,
-                billing: Billing.forBackend(backend, config: session.config), events: events),
-            latency: ModelLatency.estimate(backend: backend, model: model, audio: audio, events: events))
+        let billing = Billing.forBackend(backend, config: session.config)
+        return ModelRateView(summary: session.modelSummary(backend, model, audio: audio, billing: billing))
     }
 
     private func modePicker(_ mode: Binding<ShortcutMode?>, fallback: ShortcutMode, label: LocalizedStringKey)
@@ -201,7 +195,7 @@ struct Preferences: View {
             try c.set("toggle-hotkey", toggle)
             try c.set("open-hotkey", open)
             try c.validateShortcuts()
-            session.config = c
+            guard session.saveConfig(c) else { return }
             toggle = session.config.toggleHotkey
             open = session.config.openHotkey
         } catch { session.report(error.localizedDescription, error: true) }
@@ -374,12 +368,8 @@ struct APISettings: View {
 
     private var scope: ModelProbe.Scope { .init(provider, config: session.config) }
     private var billing: Billing { Billing.forBackend(provider, config: session.config) }
-    private func estimate(_ name: String) -> ModelHourlyEstimate {
-        ModelHourlyEstimate.calculate(backend: provider, model: name, audio: scope.audio, billing: billing,
-            events: session.ledger.usageEvents ?? [])
-    }
-    private func latency(_ name: String) -> ModelLatency {
-        ModelLatency.estimate(backend: provider, model: name, audio: scope.audio, events: session.ledger.usageEvents ?? [])
+    private func summary(_ name: String) -> ModelStats.Summary {
+        session.modelSummary(provider, name, audio: scope.audio, billing: billing)
     }
     private var postProcessRate: String? {
         guard scope.audio, scope.text, billing.path == .meteredAPI,
@@ -411,7 +401,8 @@ struct APISettings: View {
                 if let report, !report.models.isEmpty {
                     Menu("Models") {
                         ForEach(report.models, id: \.self) { name in
-                            let title = name + " · " + estimate(name).summary + " · " + latency(name).label
+                            let stats = summary(name)
+                            let title = name + " · " + stats.estimate.summary + " · " + stats.latency.label
                             Button {
                                 guard validateKey(report.credential) else { return }
                                 model = name
@@ -437,7 +428,7 @@ struct APISettings: View {
                 }
             }
             if !model.trimmed.isEmpty {
-                ModelRateView(estimate: estimate(model), latency: latency(model), extraDetail: postProcessRate)
+                ModelRateView(summary: summary(model), extraDetail: postProcessRate)
             }
             if let plan = pending {
                 VStack(alignment: .leading, spacing: 8) {
@@ -569,8 +560,9 @@ struct APISettings: View {
 }
 
 private struct ModelRateView: View {
-    let estimate: ModelHourlyEstimate
-    let latency: ModelLatency
+    let summary: ModelStats.Summary
+    private var estimate: ModelHourlyEstimate { summary.estimate }
+    private var latency: ModelLatency { summary.latency }
     var extraDetail: String?
     @State private var showDetails = false
 

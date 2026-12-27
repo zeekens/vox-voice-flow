@@ -103,6 +103,8 @@
 "Recognized terms" = "Igenkända termer";
 "Remove" = "Ta bort";
 "Replace with" = "Ersätt med";
+"1 request" = "1 anrop";
+"%lld requests" = "%lld anrop";
 "Requests" = "Anrop";
 "Requires a signed-in agy CLI with access to the staged audio." = "Kräver inloggning i agy och åtkomst till ljudfilen.";
 "Reset" = "Återställ";

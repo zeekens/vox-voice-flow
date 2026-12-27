@@ -103,6 +103,8 @@
 "Recognized terms" = "Recognized terms";
 "Remove" = "Remove";
 "Replace with" = "Replace with";
+"1 request" = "1 request";
+"%lld requests" = "%lld requests";
 "Requests" = "Requests";
 "Requires a signed-in agy CLI with access to the staged audio." = "Requires a signed-in agy CLI with access to the staged audio.";
 "Reset" = "Reset";

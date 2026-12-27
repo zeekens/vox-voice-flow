@@ -54,8 +54,7 @@ struct ModesView: View {
                                 var c = session.config
                                 c.modes.removeAll { $0.id == draft.id }
                                 if c.activeModeId == draft.id { c.activeModeId = "clean" }
-                                session.config = c
-                                edit(c.mode)
+                                if session.saveConfig(c) { edit(session.config.mode) }
                             }
                         }
                     }
@@ -66,8 +65,9 @@ struct ModesView: View {
                         draft.name.trimmed.isEmpty || draft.prompt.trimmed.isEmpty || original == draft)
                 }
                 Button("Test prompt…") {
-                    session.config.activeModeId = draft.id
-                    session.testDialog = true
+                    var c = session.config
+                    c.activeModeId = draft.id
+                    if session.saveConfig(c) { session.testDialog = true }
                 }
                 .disabled(draft.id.isEmpty || draft != original || session.active)
             }.padding(.horizontal, 24)
@@ -78,19 +78,22 @@ struct ModesView: View {
         draft = m
     }
     func save() {
-        draft.name = draft.name.trimmed
-        draft.prompt = draft.prompt.trimmed
-        if let i = session.config.modes.firstIndex(where: { $0.id == draft.id }) {
-            session.config.modes[i] = draft
+        var c = session.config
+        var mode = draft
+        mode.name = mode.name.trimmed
+        mode.prompt = mode.prompt.trimmed
+        if let i = c.modes.firstIndex(where: { $0.id == mode.id }) {
+            c.modes[i] = mode
         } else {
-            let slug = draft.name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
-            draft.id = slug.isEmpty ? "mode" : slug
-            if session.config.modes.contains(where: { $0.id == draft.id }) {
-                draft.id += "-" + UUID().uuidString.prefix(6)
+            let slug = mode.name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+            mode.id = slug.isEmpty ? "mode" : slug
+            if c.modes.contains(where: { $0.id == mode.id }) {
+                mode.id += "-" + UUID().uuidString.prefix(6)
             }
-            session.config.modes.append(draft)
+            c.modes.append(mode)
         }
-        original = draft
+        guard session.saveConfig(c) else { return }
+        edit(mode)
         session.report("Mode saved")
     }
 }
@@ -126,7 +129,9 @@ struct VocabularyView: View {
                     Image(systemName: "arrow.right")
                     TextField("Replace with", text: $to)
                     Button("Add rule") {
-                        session.config.replacements.append(Rule(from: from.trimmed, to: to, caseSensitive: sensitive))
+                        var c = session.config
+                        c.replacements.append(Rule(from: from.trimmed, to: to, caseSensitive: sensitive))
+                        guard session.saveConfig(c) else { return }
                         from = ""
                         to = ""
                     }.disabled(from.trimmed.isEmpty)
@@ -151,8 +156,9 @@ struct VocabularyView: View {
     }
     func add() {
         if validWord {
-            session.config.vocabularyTerms.append(word.trimmed)
-            word = ""
+            var c = session.config
+            c.vocabularyTerms.append(word.trimmed)
+            if session.saveConfig(c) { word = "" }
         }
     }
     func remove(_ action: @escaping () -> Void) -> some View {
@@ -165,10 +171,15 @@ struct UsageView: View {
     @State private var reset = false
     @State private var period = UsagePeriod.all
     var body: some View {
-        let report = session.usageReport(period)
+        TimelineView(.everyMinute) { _ in
+            breakdown(session.usageReport(period))
+        }
+    }
+
+    private func breakdown(_ report: UsageReport) -> some View {
         let t = report.total
         let cost = report.cost
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Picker("Usage period", selection: $period) {
                     ForEach(UsagePeriod.allCases, id: \.self) { Text($0.title.localized).tag($0) }
@@ -210,7 +221,7 @@ struct UsageView: View {
                             Text(u.model).font(.headline)
                             Text(row.backendLabel).foregroundStyle(.secondary)
                             Spacer()
-                            Text("\(u.requests) requests")
+                            if u.requests == 1 { Text("1 request") } else { Text("\(u.requests) requests") }
                             Text(row.cost.display).fontWeight(.semibold).monospacedDigit().help(row.cost.note)
                         }
                         ProgressView(value: Double(u.requests), total: Double(max(1, t.requests)))
