@@ -234,7 +234,7 @@ struct CLI {
             try emit(
                 [
                     "models": models, "period": period.rawValue, "totalTokens": total.totalTokens,
-                    "totalRequests": total.requests,
+                    "totalRequests": total.requests, "periodTruncated": report.periodTruncated,
                     "totalInputTokens": total.inputTokens, "totalOutputTokens": total.outputTokens,
                     "audioSeconds": total.audioSeconds,
                     "totalCachedInputTokens": total.cachedInputTokens ?? 0,

@@ -280,3 +280,5 @@
 "Latency" = "Latency";
 "Observed median across %lld calls." = "Observed median across %lld calls.";
 "Baseline for about two sentences (7 seconds of speech). Updates after three timed calls." = "Baseline for about two sentences (7 seconds of speech). Updates after three timed calls.";
+"Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls." = "Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls.";
+"Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour." = "Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour.";

@@ -24,10 +24,15 @@ enum UsagePeriod: String, CaseIterable {
     }
 
     func report(_ ledger: Ledger, now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
-        report(totals: ledger.usage, events: ledger.usageEvents ?? [], now: now, calendar: calendar)
+        report(
+            totals: ledger.usage, events: ledger.usageEvents ?? [],
+            latestEvictedUsageMs: ledger.latestEvictedUsageMs, now: now, calendar: calendar)
     }
 
-    func report(totals: [Usage], events: [Usage], now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
+    func report(
+        totals: [Usage], events: [Usage], latestEvictedUsageMs: Int64?,
+        now: Date = Date(), calendar: Calendar = .current
+    ) -> UsageReport {
         let start = cutoff(now: now, calendar: calendar).map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.up)) }
         var models = [String: ModelUsage]()
         // Match Ledger.append's exact identifiers when reconciling lifetime totals.
@@ -43,13 +48,7 @@ enum UsagePeriod: String, CaseIterable {
 
         for event in events {
             if let start {
-                // Older ledgers have only the ISO 8601 date.
-                let timestamp =
-                    event.timestampUtcMs
-                    ?? (try? Date(event.lastUsed, strategy: .iso8601)).map {
-                        Int64($0.timeIntervalSince1970 * 1000)
-                    }
-                guard let timestamp, timestamp >= start else { continue }
+                guard let timestamp = event.eventDateMs, timestamp >= start else { continue }
             } else {
                 tracked[event.id, default: .empty].add(event)
             }
@@ -63,7 +62,16 @@ enum UsagePeriod: String, CaseIterable {
                 if remainder.requests > 0 || remainder.totalTokens > 0 { add(remainder, billing: .unknown) }
             }
         }
+        let truncated =
+            start.map { cutoff in
+                if let latestEvictedUsageMs { return latestEvictedUsageMs >= cutoff }
+                // Older ledgers lack the eviction marker. Warn conservatively when
+                // this period reaches the oldest retained event and calls are missing.
+                return events.count == Ledger.eventLimit && (events.first?.eventDateMs ?? cutoff) >= cutoff
+                    && totals.reduce(0) { $0 + $1.requests } > events.reduce(0) { $0 + $1.requests }
+            } ?? false
         return UsageReport(
+            periodTruncated: truncated,
             models: models.values.sorted {
                 if $0.usage.totalTokens != $1.usage.totalTokens { return $0.usage.totalTokens > $1.usage.totalTokens }
                 if $0.usage.requests != $1.usage.requests { return $0.usage.requests > $1.usage.requests }
@@ -95,6 +103,9 @@ struct UsageCost {
         case zeroMetered = "zero_metered"
     }
 
+    let periodTruncated: Bool
+    init(periodTruncated: Bool = false) { self.periodTruncated = periodTruncated }
+
     private(set) var usd = 0.0
     private(set) var metered = 0
     private(set) var priced = 0
@@ -107,6 +118,7 @@ struct UsageCost {
     var nonMetered: Int { local + subscription }
 
     var status: Status {
+        if periodTruncated { return priced > 0 || nonMetered > 0 ? .partial : .unpriced }
         if unpriced > 0 { return priced > 0 ? .partial : .unpriced }
         if priced > 0 { return .priced }
         return nonMetered > 0 ? .zeroMetered : .empty
@@ -123,6 +135,9 @@ struct UsageCost {
 
     var detail: String {
         var parts = [String]()
+        if periodTruncated {
+            parts.append("Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls.".localized)
+        }
         if unpriced > 0 {
             parts.append(String(format: "%lld unpriced".localized, Int64(unpriced)))
             if missingPriceOrUsage { parts.append("Missing rate or usage data".localized) }
@@ -195,9 +210,10 @@ struct ModelUsage: Identifiable {
 }
 
 struct UsageReport {
+    let periodTruncated: Bool
     let models: [ModelUsage]
     var total: Usage { models.reduce(into: .empty) { $0.add($1.usage) } }
-    var cost: UsageCost { models.reduce(into: UsageCost()) { $0.add($1.cost) } }
+    var cost: UsageCost { models.reduce(into: UsageCost(periodTruncated: periodTruncated)) { $0.add($1.cost) } }
 }
 
 struct ModelHourlyEstimate {
@@ -268,7 +284,7 @@ struct ModelHourlyEstimate {
         where event.backend == backend && event.model.trimmed.lowercased() == match
             && event.billing == billing && event.isAudio == audio
         {
-            let seconds = event.activeSeconds ?? event.audioSeconds
+            let seconds = event.activeSeconds.flatMap { $0 > 0 ? $0 : nil } ?? event.audioSeconds
             guard seconds > 0, let estimatedCost = pricing.estimate(event) else { continue }
             calls += event.requests
             active += seconds
@@ -276,7 +292,7 @@ struct ModelHourlyEstimate {
             input +=
                 event.inputTokens > 0
                 ? event.inputTokens
-                : event.audioInputTokens + event.textInputTokens + (event.cachedInputTokens ?? 0)
+                : max(event.audioInputTokens + event.textInputTokens, event.cachedInputTokens ?? 0)
             output += event.outputTokens
         }
         if calls >= 3 && active >= 60 {
@@ -295,10 +311,15 @@ struct ModelHourlyEstimate {
         let minimum = "An observed estimate requires 3 priced calls and at least 1 minute of active speech.".localized
         if let baseline = pricing.baseline(audioInput: audio) {
             let assumption: String
-            if let input = baseline.inputTokens, let output = baseline.outputTokens {
+            if let output = baseline.outputTokens, baseline.audioTokens > 0 && baseline.textTokens > 0 {
+                assumption = String(
+                    format: "Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour."
+                        .localized,
+                    baseline.audioTokens.formatted(), baseline.textTokens.formatted(), output.formatted())
+            } else if let output = baseline.outputTokens {
                 assumption = String(
                     format: "Baseline assumes %@ input and %@ output tokens per active hour.".localized,
-                    input.formatted(), output.formatted())
+                    (baseline.audioTokens + baseline.textTokens).formatted(), output.formatted())
             } else {
                 assumption = "Example uses 60 minutes of speech at the Probe per-minute rate.".localized
             }

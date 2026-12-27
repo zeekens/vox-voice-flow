@@ -37,7 +37,6 @@ extension Usage {
                 "outputTokens") ?? 0
         item.outputTokens = output + (count(data, "thoughtsTokenCount", "thoughts_token_count") ?? 0)
         item.totalTokens = count(data, "total_tokens", "totalTokenCount", "total_token_count", "totalTokens") ?? 0
-        if item.totalTokens == 0 { item.totalTokens = item.inputTokens + item.outputTokens }
 
         let details = data["input_token_details"] as? JSON ?? data.object("input_tokens_details")
         item.cachedInputTokens =
@@ -61,7 +60,14 @@ extension Usage {
         item.audioInputTokens =
             count(details, "audio_tokens") ?? count(data, "audio_tokens", "audioInputTokens") ?? audio
         item.textInputTokens = count(details, "text_tokens") ?? count(data, "text_tokens", "textInputTokens") ?? text
-        if invalid || UInt32(exactly: item.audioInputTokens) == nil || UInt32(exactly: item.textInputTokens) == nil {
+        // The cached count is a subset of input, not a third modality.
+        if item.inputTokens == 0 {
+            item.inputTokens = max(item.audioInputTokens + item.textInputTokens, item.cachedInputTokens ?? 0)
+        }
+        if item.totalTokens == 0 { item.totalTokens = item.inputTokens + item.outputTokens }
+        if invalid || UInt32(exactly: item.audioInputTokens) == nil || UInt32(exactly: item.textInputTokens) == nil
+            || UInt32(exactly: item.inputTokens) == nil || UInt32(exactly: item.totalTokens) == nil
+        {
             return Usage(backend: backend, model: model, audioSeconds: item.audioSeconds)
         }
         if backend == "codex" { item.textInputTokens = max(0, item.inputTokens - (item.cachedInputTokens ?? 0)) }

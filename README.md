@@ -46,6 +46,8 @@ The CLI equivalents are `vox set glow-top-margin 32` and `vox set glow-bottom-ma
 
 The **Usage** pane estimates metered API spend in USD for each model and for the selected period. Local and subscription/OAuth CLI runs keep their token and request counts. Usage with an unknown billing path, missing rates or insufficient measurement is marked **Unpriced**. A partial total shows the known amount with a **+**. Use `vox usage --period today --json` for the same breakdown from the CLI. `vox usage --reset` clears all usage and keeps history. Filtered resets are rejected.
 
+Vox retains dates for the latest 5,000 calls. If a date filter extends beyond that window, Usage warns that totals may be incomplete and the CLI sets `periodTruncated` to true. All time keeps the older counts and marks usage without billing details as unpriced.
+
 Open **Details** under a model’s estimated USD per active hour to see the raw Probe rate and the calculation basis. Observed rates need at least three eligible calls and one minute of active speech on that path. Until enough usage is recorded, a baseline uses 60 minutes at the catalog’s per-minute rate or the token assumptions shown in Details. The latency badge switches from a short-clip baseline to the median of at least three timed calls. Hourly estimates exclude idle time.
 
 ## Providers and privacy

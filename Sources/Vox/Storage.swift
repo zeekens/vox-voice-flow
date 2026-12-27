@@ -120,13 +120,15 @@ struct Store {
     }
 
     func usageReport(_ period: UsagePeriod) throws -> UsageReport {
-        let data = try read(ledgerFile, or: UsageData(usage: [], usageEvents: nil))
-        return period.report(totals: data.usage, events: data.usageEvents ?? [])
+        let data = try read(ledgerFile, or: UsageData())
+        return period.report(
+            totals: data.usage, events: data.usageEvents ?? [], latestEvictedUsageMs: data.latestEvictedUsageMs)
     }
 
     private struct UsageData: Decodable {
-        let usage: [Usage]
-        let usageEvents: [Usage]?
+        var usage = [Usage]()
+        var usageEvents: [Usage]?
+        var latestEvictedUsageMs: Int64?
     }
 
     struct HistoryPage: Decodable {

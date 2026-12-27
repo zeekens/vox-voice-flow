@@ -50,11 +50,11 @@ struct Pipeline {
             modeId: c.mode.id, modeName: c.mode.name, language: c.language,
             transcriptionBackend: c.transcriptionBackend, postProcessBackend: c.postProcessBackend)
         try Task.checkCancellation()
+        var activeSeconds = 0.0
         switch input {
         case .audio(let file):
             onStage("Transcribing")
             let duration = try Audio.inspect(file)
-            entry.durationMs = Int(duration * 1000)
             let started = ContinuousClock.now
             let result: Output
             switch c.transcriptionBackend {
@@ -80,7 +80,11 @@ struct Pipeline {
             }
             entry.rawText = try Self.clean(result.text)
             var usage = result.usage
-            usage.activeSeconds = duration
+            // Some imported formats can be transcribed remotely even when
+            // Core Audio cannot measure the clip. Share one duration across stages.
+            activeSeconds = duration > 0 ? duration : Usage.reportedSeconds(usage.audioSeconds, fallback: 0)
+            entry.durationMs = Int(activeSeconds * 1000)
+            usage.activeSeconds = activeSeconds
             usage.stage = .transcription
             usage.latencyMs = Self.elapsedMilliseconds(since: started)
             entry.usages.append(usage)
@@ -107,7 +111,7 @@ struct Pipeline {
                 default: throw VoxError("Unsupported post-processor.")
                 }
                 var usage = output.usage
-                usage.activeSeconds = Double(entry.durationMs) / 1000
+                usage.activeSeconds = activeSeconds
                 usage.stage = .postprocess
                 usage.latencyMs = Self.elapsedMilliseconds(since: started)
                 entry.usages.append(usage)

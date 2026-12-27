@@ -114,8 +114,8 @@ struct ModelPricing {
 
     var supportsAudio: Bool { audio != nil || minute != nil }
 
-    func baseline(audioInput: Bool) -> (usd: Double, inputTokens: Int?, outputTokens: Int?)? {
-        if audioInput, let minute { return (minute * 60, nil, nil) }
+    func baseline(audioInput: Bool) -> (usd: Double, audioTokens: Int, textTokens: Int, outputTokens: Int?)? {
+        if audioInput, let minute { return (minute * 60, 0, 0, nil) }
         guard let output, audioInput ? supportsAudio : !audioOnly else { return nil }
         let audioTokens = audioInput ? 90_000 : 0
         let textTokens = audioInput ? (text == nil ? 0 : 30_000) : 42_000
@@ -123,7 +123,7 @@ struct ModelPricing {
         let usd =
             (Double(audioTokens) * (audio ?? 0) + Double(textTokens) * (text ?? 0)
                 + Double(outputTokens) * output) / 1_000_000
-        return (usd, audioTokens + textTokens, outputTokens)
+        return (usd, audioTokens, textTokens, outputTokens)
     }
 
     static func usd(_ value: Double) -> String {
@@ -136,6 +136,9 @@ struct ModelPricing {
     }
 
     func hint(audioInput: Bool) -> String {
+        func rawRate(_ value: Double) -> String {
+            "$" + value.formatted(.number.precision(.fractionLength(2...5)).locale(Locale(identifier: "en_US")))
+        }
         let minuteHint = minute.map { value in
             let formatted = value.formatted(
                 .number.precision(.fractionLength(3...4)).locale(Locale(identifier: "en_US")))
@@ -149,14 +152,15 @@ struct ModelPricing {
                 audioOnly || (audioInput && supportsAudio && audio != text)
                 ? "%@/1M audio in"
                 : audioInput && supportsAudio ? "%@/1M in" : "%@/1M text in"
-            parts.append(String(format: unit.localized, Self.currency(rate, digits: 2)))
+            parts.append(String(format: unit.localized, rawRate(rate)))
+            if audioInput, let audio, let text, audio != text {
+                parts.append(String(format: "%@/1M text in".localized, rawRate(text)))
+            }
         }
         if let cachedText {
-            let rate = cachedText.formatted(
-                .number.precision(.fractionLength(2...4)).locale(Locale(identifier: "en_US")))
-            parts.append(String(format: "%@/1M cached text in".localized, "$" + rate))
+            parts.append(String(format: "%@/1M cached text in".localized, rawRate(cachedText)))
         }
-        parts.append(String(format: "%@/1M out".localized, Self.currency(output, digits: 2)))
+        parts.append(String(format: "%@/1M out".localized, rawRate(output)))
         let suffix =
             audioOnly && !audioInput
             ? "Audio speech recognition only".localized : note?.localized ?? (audioInput ? minuteHint : nil)
@@ -171,12 +175,12 @@ struct ModelPricing {
         let audioIn = max(0, Double(usage.audioInputTokens))
         let textIn = max(0, Double(usage.textInputTokens))
         let cachedRaw = max(0, Double(usage.cachedInputTokens ?? 0))
-        let input = usage.inputTokens > 0 ? Double(usage.inputTokens) : audioIn + textIn + cachedRaw
+        let input = usage.inputTokens > 0 ? Double(usage.inputTokens) : max(audioIn + textIn, cachedRaw)
         let out = max(0, Double(usage.outputTokens))
         guard input > 0 || out > 0 else { return nil }
         let cached = min(input, cachedRaw)
         let uncached = input - cached
-        let inferAudio = audioIn == 0 && textIn == 0 && usage.audioSeconds > 0 && audio != nil
+        let inferAudio = audioIn == 0 && textIn == 0 && usage.isAudio && audio != nil
         let billAudio = inferAudio ? uncached : min(audioIn, uncached)
         let cachedTextIn = inferAudio ? 0 : (audioIn > 0 ? min(cached, textIn) : cached)
         let cachedAudioRate =

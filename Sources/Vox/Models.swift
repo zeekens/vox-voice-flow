@@ -290,6 +290,9 @@ struct Usage: Codable, Identifiable, Equatable {
     var isAudio: Bool { stage.map { $0 == .transcription } ?? (audioSeconds > 0 || audioInputTokens > 0) }
     var lastUsed = Date().ISO8601Format()
     var timestampUtcMs: Int64?
+    var eventDateMs: Int64? {
+        timestampUtcMs ?? (try? Date(lastUsed, strategy: .iso8601)).map { Int64($0.timeIntervalSince1970 * 1000) }
+    }
     var id: String { backend + "/" + model }
     mutating func add(_ u: Usage) {
         requests += u.requests
@@ -323,7 +326,9 @@ struct Entry: Codable, Identifiable, Equatable {
 struct Ledger: Codable {
     var history = [Entry]()
     var usage = [Usage]()
+    static let eventLimit = 5000
     private(set) var usageEvents: [Usage]?
+    private(set) var latestEvictedUsageMs: Int64?
     mutating func append(_ entry: Entry) {
         history.insert(entry, at: 0)
         if history.count > 500 { history.removeLast(history.count - 500) }
@@ -342,19 +347,24 @@ struct Ledger: Codable {
         if !entry.usages.isEmpty {
             if usageEvents == nil { usageEvents = [] }
             for var event in entry.usages {
-                if event.timestampUtcMs == nil, let date = try? Date(event.lastUsed, strategy: .iso8601) {
-                    event.timestampUtcMs = Int64(date.timeIntervalSince1970 * 1000)
-                }
+                event.timestampUtcMs = event.eventDateMs
                 usageEvents?.append(event)
             }
-            let excess = (usageEvents?.count ?? 0) - 5000
-            if excess > 0 { usageEvents?.removeFirst(excess) }
+            let excess = (usageEvents?.count ?? 0) - Self.eventLimit
+            if excess > 0 {
+                // Out-of-order completions can evict a newer event before an older one.
+                if let latest = usageEvents?.prefix(excess).compactMap(\.eventDateMs).max() {
+                    latestEvictedUsageMs = max(latestEvictedUsageMs ?? latest, latest)
+                }
+                usageEvents?.removeFirst(excess)
+            }
         }
         usage.sort { $0.totalTokens > $1.totalTokens }
     }
     mutating func resetUsage() {
         usage.removeAll()
         usageEvents = nil
+        latestEvictedUsageMs = nil
     }
     var total: Usage { usage.reduce(into: .empty) { $0.add($1) } }
 }

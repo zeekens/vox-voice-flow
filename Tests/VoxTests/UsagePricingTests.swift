@@ -160,6 +160,87 @@ final class UsagePricingTests: XCTestCase {
         XCTAssertEqual(report.cost.unpriced, 1)
     }
 
+    func testPeriodCoverageSurvivesPersistenceAndReset() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = Store(root: root)
+        let date = Date()
+        let old = call("openai", "whisper-1", .meteredAPI, duration: 60, date: date.addingTimeInterval(-10 * 86400))
+        let recent = call("openai", "whisper-1", .meteredAPI, duration: 60, date: date)
+        var ledger = Ledger()
+        ledger.append(entry([old] + Array(repeating: recent, count: Ledger.eventLimit - 1)))
+        XCTAssertFalse(UsagePeriod.month.report(ledger, now: date).periodTruncated)
+        ledger.append(entry([recent]))
+        _ = try store.record { $0 = ledger }
+        let report = try store.usageReport(.month)
+        XCTAssertTrue(report.periodTruncated)
+        XCTAssertEqual(report.total.requests, 5000)
+        XCTAssertEqual(report.cost.status, .partial)
+        XCTAssertTrue(report.cost.detail.contains("5,000"))
+        XCTAssertFalse(try store.usageReport(.week).periodTruncated)
+        XCTAssertEqual(try store.usageReport(.week).cost.status, .priced)
+        XCTAssertEqual(try store.usageReport(.all).total.requests, 5001)
+        XCTAssertFalse(try store.usageReport(.all).periodTruncated)
+        let reloaded = try Store(root: root).ledger()
+        XCTAssertTrue(UsagePeriod.month.report(reloaded, now: date).periodTruncated)
+        var legacy = try XCTUnwrap(try CLI.encoded(reloaded) as? JSON)
+        legacy.removeValue(forKey: "latestEvictedUsageMs")
+        let older = try JSONDecoder().decode(Ledger.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertTrue(UsagePeriod.month.report(older, now: date).periodTruncated)
+        try store.record { $0.resetUsage() }
+        XCTAssertFalse(try store.usageReport(.month).periodTruncated)
+        XCTAssertNil(try store.ledger().latestEvictedUsageMs)
+    }
+
+    func testModalityOnlyMetadataIncludesCachedInputOnce() throws {
+        let data: JSON = ["audio_tokens": 200, "text_tokens": 11, "cached_tokens": 5, "output_tokens": 7]
+        let u = Usage.tokens(data, backend: "gemini", model: "gemini-2.0-flash")
+        XCTAssertEqual(u.inputTokens, 211)
+        XCTAssertEqual(u.totalTokens, 218)
+        let rate = try XCTUnwrap(ModelPricing.lookup(u.backend, u.model))
+        XCTAssertEqual(
+            try XCTUnwrap(rate.estimate(u)), (200 * 0.7 + 6 * 0.1 + 5 * 0.025 + 7 * 0.4) / 1e6,
+            accuracy: 1e-12)
+        let parts: [JSON] = [["modality": "AUDIO", "tokenCount": 200], ["modality": "TEXT", "tokenCount": 11]]
+        let split = Usage.tokens(
+            ["promptTokensDetails": parts, "candidatesTokenCount": 7],
+            backend: u.backend, model: u.model)
+        XCTAssertEqual(split.inputTokens, 211)
+        XCTAssertEqual(split.totalTokens, 218)
+    }
+
+    func testAggregateOnlyTranscriptionUsesAudioRateAndReportedSeconds() throws {
+        let name = "gemini-2.0-flash"
+        var u = call("gemini", name, .meteredAPI, active: 0)
+        u.stage = .transcription
+        u.inputTokens = 100_000
+        u.totalTokens = u.inputTokens
+        XCTAssertEqual(prices([u]).cost.usd, 0.07, accuracy: 1e-9)
+        u.audioSeconds = 20
+        let hourly = ModelHourlyEstimate.calculate(
+            backend: u.backend, model: name, audio: true,
+            billing: try XCTUnwrap(u.billing), events: [u, u, u])
+        XCTAssertEqual(hourly.basis, .observed)
+        XCTAssertEqual(try XCTUnwrap(hourly.usd), 12.60, accuracy: 1e-9)
+    }
+
+    func testHourlyDetailsExposeMixedInputAssumptionsAndRawRates() throws {
+        let rate = try XCTUnwrap(ModelPricing.lookup("gemini", "gemini-2.0-flash-lite"))
+        XCTAssertTrue(rate.hint(audioInput: true).contains("$0.075/1M in"))
+        XCTAssertTrue(rate.hint(audioInput: true).contains("$0.01875/1M cached text in"))
+        let example = ModelHourlyEstimate.calculate(
+            backend: "gemini", model: "gemini-2.0-flash", audio: true,
+            billing: Billing(path: .meteredAPI, provider: "gemini"), events: [])
+        XCTAssertEqual(try XCTUnwrap(example.usd), 0.0708, accuracy: 1e-9)
+        for part in [
+            "$0.70/1M audio in", "$0.10/1M text in", "$0.40/1M out",
+            90_000.formatted() + " audio input", 30_000.formatted() + " text input",
+            12_000.formatted() + " output",
+        ] {
+            XCTAssertTrue(example.details.contains(part), example.details)
+        }
+    }
+
     func testPeriodsUseCallDatesAndLocalMidnight() {
         func daysAgo(_ days: Double) -> Date { now.addingTimeInterval(-days * 86400) }
         let calls = [

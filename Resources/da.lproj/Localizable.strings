@@ -280,3 +280,5 @@
 "Latency" = "Svartid";
 "Observed median across %lld calls." = "Målt median for %lld kald.";
 "Baseline for about two sentences (7 seconds of speech). Updates after three timed calls." = "Grundværdi for omtrent to sætninger (7 sekunders tale). Opdateres efter tre tidsmålte kald.";
+"Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls." = "Periodens samlede tal kan være ufuldstændige. Vox gemmer datoer for de seneste 5.000 kald.";
+"Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour." = "Grundværdien antager %@ lydtokens ind, %@ teksttokens ind og %@ tokens ud pr. aktiv time.";

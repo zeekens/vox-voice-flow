@@ -78,6 +78,14 @@ print('{"text":"Hej super whisper"}')
         def log_message(self, *args):
             pass
 
+        def do_POST(self):
+            assert self.path == "/valid/audio/transcriptions"
+            assert self.headers["Authorization"] == "Bearer fixture-token"
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"text":"Hej super whisper","usage":{"seconds":20.5}}')
+
         def do_GET(self):
             self.calls.append(self.path)
             if self.path == "/redirect/models":
@@ -122,6 +130,21 @@ print('{"text":"Hej super whisper"}')
                 else:
                     assert proc.returncode == 0 and result["candidates"] == ["whisper-1"], result
             assert Provider.calls == ["/redirect/models", "/large/models", "/valid/models"]
+            # The provider can return a duration for an import Core Audio cannot decode.
+            imported = root / "example.webm"
+            imported.write_bytes(b"fixture recognized only by the loopback provider")
+            isolated = root / "import"
+            isolated.mkdir(mode=0o700)
+            local = dict(env, VOX_DATA_DIR=str(isolated), VOX_CONFIG_DIR=str(isolated),
+                         VOX_RUNTIME_DIR=str(isolated), OPENAI_API_KEY="fixture-token")
+            def run_import(*args):
+                return json.loads(subprocess.check_output([binary, *args, "--json"], env=local, timeout=12))
+            run_import("set", "openai-url", f"http://127.0.0.1:{server.server_port}/valid/audio/transcriptions")
+            run_import("set", "stt", "openai")
+            item = run_import("transcribe", imported, "--backend", "codex", "--no-paste")
+            assert item["durationMs"] == 20500
+            assert [u["activeSeconds"] for u in item["usages"]] == [20.5, 20.5]
+            assert run_import("usage")["audioSeconds"] == 20.5
         finally:
             server.shutdown()
             server_thread.join()
