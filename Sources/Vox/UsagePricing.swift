@@ -292,7 +292,7 @@ struct ModelHourlyEstimate {
             input +=
                 event.inputTokens > 0
                 ? event.inputTokens
-                : max(event.audioInputTokens + event.textInputTokens, event.cachedInputTokens ?? 0)
+                : event.audioInputTokens + event.textInputTokens
             output += event.outputTokens
         }
         if calls >= 3 && active >= 60 {

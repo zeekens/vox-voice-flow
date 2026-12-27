@@ -174,11 +174,14 @@ struct ModelPricing {
         guard let output, let audioRate = audio ?? text, let textRate = text ?? audio else { return nil }
         let audioIn = max(0, Double(usage.audioInputTokens))
         let textIn = max(0, Double(usage.textInputTokens))
-        let cachedRaw = max(0, Double(usage.cachedInputTokens ?? 0))
-        let input = usage.inputTokens > 0 ? Double(usage.inputTokens) : max(audioIn + textIn, cachedRaw)
+        let cached = max(0, Double(usage.cachedInputTokens ?? 0))
+        let input = usage.inputTokens > 0 ? Double(usage.inputTokens) : audioIn + textIn
         let out = max(0, Double(usage.outputTokens))
-        guard input > 0 || out > 0 else { return nil }
-        let cached = min(input, cachedRaw)
+        // Preserve the reported counters in Usage even if the split cannot
+        // account for them. A partial response cannot establish a token rate.
+        guard input > 0 || out > 0, cached <= input, audioIn + textIn <= input,
+            usage.totalTokens == 0 || Double(usage.totalTokens) == input + out
+        else { return nil }
         let uncached = input - cached
         let inferAudio = audioIn == 0 && textIn == 0 && usage.isAudio && audio != nil
         let billAudio = inferAudio ? uncached : min(audioIn, uncached)

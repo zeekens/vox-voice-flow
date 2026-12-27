@@ -209,6 +209,38 @@ final class UsagePricingTests: XCTestCase {
         XCTAssertEqual(split.totalTokens, 218)
     }
 
+    func testPartialTokenBreakdownsStayUnpricedAndOutOfObservedRates() throws {
+        let model = "gemini-2.0-flash"
+        let billing = Billing(path: .meteredAPI, provider: "gemini")
+        let data: [JSON] = [
+            ["totalTokenCount": 1000, "cachedContentTokenCount": 100],
+            ["totalTokenCount": 1000, "candidatesTokenCount": 100],
+            ["totalTokenCount": 1000, "promptTokenCount": 100],
+        ]
+        let incomplete = data.map { metadata in
+            var usage = Usage.tokens(metadata, backend: "gemini", model: model, duration: 30)
+            usage.billing = billing
+            usage.stage = .transcription
+            return usage
+        }
+        let report = prices(incomplete)
+        XCTAssertEqual(report.total.totalTokens, 3000)
+        XCTAssertEqual(report.cost.status, .unpriced)
+        XCTAssertEqual(report.cost.unpricedTokens, 3000)
+        XCTAssertEqual(report.cost.usd, 0)
+        XCTAssertEqual(report.cost.priced, 0)
+        let valid = call("gemini", model, .meteredAPI, audio: 100, duration: 30)
+        let mixed = prices(incomplete + [valid])
+        XCTAssertEqual(mixed.cost.status, .partial)
+        XCTAssertEqual(mixed.cost.priced, 1)
+        let estimate = ModelHourlyEstimate.calculate(
+            backend: "gemini", model: model, audio: true,
+            billing: billing, events: incomplete + [valid])
+        XCTAssertEqual(estimate.basis, .baseline)
+        let minute = try XCTUnwrap(ModelPricing.lookup("openai", "whisper-1"))
+        XCTAssertEqual(try XCTUnwrap(minute.estimate(incomplete[0])), 0.003, accuracy: 1e-9)
+    }
+
     func testAggregateOnlyTranscriptionUsesAudioRateAndReportedSeconds() throws {
         let name = "gemini-2.0-flash"
         var u = call("gemini", name, .meteredAPI, active: 0)

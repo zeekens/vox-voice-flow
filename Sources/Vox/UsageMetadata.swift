@@ -62,7 +62,7 @@ extension Usage {
         item.textInputTokens = count(details, "text_tokens") ?? count(data, "text_tokens", "textInputTokens") ?? text
         // The cached count is a subset of input, not a third modality.
         if item.inputTokens == 0 {
-            item.inputTokens = max(item.audioInputTokens + item.textInputTokens, item.cachedInputTokens ?? 0)
+            item.inputTokens = item.audioInputTokens + item.textInputTokens
         }
         if item.totalTokens == 0 { item.totalTokens = item.inputTokens + item.outputTokens }
         if invalid || UInt32(exactly: item.audioInputTokens) == nil || UInt32(exactly: item.textInputTokens) == nil
