@@ -157,7 +157,7 @@ private final class VoxWindow: NSWindow {
     }
     private func updateMenuBar() {
         if session.config.showsMenuBarIcon {
-            guard status == nil else { return }
+            if status != nil { return updateStatus() }
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             let popup = NSMenu()
             popup.delegate = self
@@ -174,9 +174,11 @@ private final class VoxWindow: NSWindow {
         }
     }
     private func updateStatus() {
+        guard let button = status?.button else { return }
         let symbol = session.listening ? "record.circle.fill" : session.active ? "ellipsis.circle" : "waveform"
-        status?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Vox · \(session.phase)")
-        status?.button?.toolTip = "Vox · \(session.phase)"
+        let label = "Vox · \(session.phase)"
+        button.image = MenuBarColor.icon(symbol, label: label, color: session.config.menuBarColor)
+        button.toolTip = label
     }
     @objc private func toggle() { session.toggle() }
     @objc private func cancel() { session.cancel() }

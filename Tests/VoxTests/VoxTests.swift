@@ -260,6 +260,27 @@ final class VoxTests: XCTestCase {
         c.openaiModel = "gpt-4o-transcribe-diarize"
         _ = try await WebService(config: c, session: Mock.session, key: { _ in "test" }).openAI(file, duration: 1)
     }
+    func testGeminiBodyPreservesPromptAndBytes() throws {
+        let file = root.appending(path: "sample.flac")
+        let bytes = Data((0..<131073).map { UInt8(truncatingIfNeeded: $0) })
+        try bytes.write(to: file)
+        let prompt = "Ändra \"å\" / newline\n🤖"
+        for input in [nil, file] {
+            let data = try WebService.geminiBody(prompt, file: input)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+            let parts = try XCTUnwrap(object.objects("contents").first?.objects("parts"))
+            XCTAssertEqual(parts.count, input == nil ? 1 : 2)
+            XCTAssertEqual(parts[0].string("text"), prompt)
+            XCTAssertNil(parts[0]["inlineData"])
+            if input != nil {
+                let audio = parts[1].object("inlineData")
+                XCTAssertEqual(audio.string("mimeType"), "audio/flac")
+                XCTAssertEqual(Data(base64Encoded: audio.string("data")), bytes)
+                XCTAssertNil(parts[1]["text"])
+            }
+        }
+    }
+
     func testGeminiCombinedAndText() async throws {
         let service = WebService(config: Config(), session: Mock.session, key: { _ in "test" })
         let audio = try await service.gemini("audio", file: wav(), duration: 4)

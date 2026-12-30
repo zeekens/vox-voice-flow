@@ -66,7 +66,9 @@ enum Page: String, CaseIterable, Identifiable {
             if oldValue.dictationShortcuts != config.dictationShortcuts || oldValue.openHotkey != config.openHotkey {
                 onConfig()
             }
-            if oldValue.showsMenuBarIcon != config.showsMenuBarIcon { onMenuBarChanged() }
+            if oldValue.showsMenuBarIcon != config.showsMenuBarIcon || oldValue.menuBarColor != config.menuBarColor {
+                onMenuBarChanged()
+            }
             if !config.borderGlow {
                 endPreview()
                 glow.hide(config, now: true)

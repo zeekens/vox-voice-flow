@@ -72,7 +72,11 @@ enum LocalSpeech {
         let module: DictationTranscriber
         let analyzer: SpeechAnalyzer
     }
-    typealias Warmup = Task<[Prepared], Never>
+    struct WarmModels: Sendable {
+        let locales: [Locale]
+        let prepared: [Prepared]
+    }
+    typealias Warmup = Task<WarmModels, Never>
 
     // Prepare on-device models while recording. A failed preparation is
     // retried normally when the finalized WAV is available.
@@ -94,7 +98,7 @@ enum LocalSpeech {
                 }
                 var ready = [Prepared]()
                 for await model in group { if let model { ready.append(model) } }
-                return ready
+                return WarmModels(locales: locales, prepared: ready)
             }
         }
     }
@@ -111,8 +115,16 @@ enum LocalSpeech {
     }
 
     static func recognize(_ url: URL, config: Config, warmup: Warmup? = nil) async throws -> Candidate {
-        let choices = await available(config)
-        let prepared = await warmup?.value ?? []
+        // The recording snapshot already resolved the installed locales. Keep
+        // every choice, including languages whose preparation needs a retry.
+        let models = await warmup?.value
+        let choices: [Locale]
+        if let models, !models.locales.isEmpty {
+            choices = models.locales
+        } else {
+            choices = await available(config)
+        }
+        let prepared = models?.prepared ?? []
         try Task.checkCancellation()
         guard !choices.isEmpty else {
             throw VoxError("Install a speech language in Settings → Speech, then try again.")

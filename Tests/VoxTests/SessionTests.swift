@@ -1,4 +1,5 @@
 import AVFoundation
+import AppKit
 import XCTest
 
 @testable import Vox
@@ -320,6 +321,47 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: s.store.runtime.path))
     }
 
+    @MainActor func testMenuBarColorRefreshesPersistsAndResets() throws {
+        let s = try session()
+        XCTAssertNil(s.config.menuBarColor)
+        var updates = 0
+        s.onMenuBarChanged = { updates += 1 }
+        let tint = try XCTUnwrap(MenuBarColor(NSColor(srgbRed: 0.2, green: 0.6, blue: 1, alpha: 0.4)))
+        XCTAssertEqual(tint.red, 51)
+        XCTAssertEqual(tint.green, 153)
+        XCTAssertEqual(tint.blue, 255)
+        XCTAssertEqual(tint.color.alphaComponent, 1)
+        s.config.menuBarColor = tint
+        XCTAssertEqual(updates, 1)
+        s.config.showsMenuBarIcon = false
+        s.config.showsMenuBarIcon = true
+        XCTAssertEqual(try s.store.config().menuBarColor, tint)
+        for symbol in ["waveform", "record.circle.fill", "ellipsis.circle"] {
+            let icon = try XCTUnwrap(MenuBarColor.icon(symbol, label: "Vox", color: tint))
+            XCTAssertEqual(icon.accessibilityDescription, "Vox")
+            XCTAssertFalse(icon.isTemplate)
+            // Sample in the same color space as the picker. TIFF can round-trip via device RGB.
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            icon.draw(in: CGRect(x: 0, y: 0, width: 64, height: 64))
+            NSGraphicsContext.restoreGraphicsState()
+            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            let i = try XCTUnwrap(stride(from: 0, to: 64 * 64 * 4, by: 4).first { pixels[$0 + 3] == 255 })
+            XCTAssertEqual(Int(pixels[i]), 51, accuracy: 2)
+            XCTAssertEqual(Int(pixels[i + 1]), 153, accuracy: 2)
+            XCTAssertEqual(Int(pixels[i + 2]), 255, accuracy: 2)
+            XCTAssertTrue(try XCTUnwrap(MenuBarColor.icon(symbol, label: "Vox", color: nil)).isTemplate)
+        }
+        s.config.menuBarColor = nil
+        XCTAssertEqual(updates, 4)
+        XCTAssertNil(try s.store.config().menuBarColor)
+    }
+
     @MainActor func testDeniedMic() async throws {
         let s = try session(authorized: false)
         try s.start()
@@ -343,7 +385,8 @@ final class SessionTests: XCTestCase {
             let url = URL(filePath: directory).appending(path: language + ".wav")
             let warm = LocalSpeech.warm(Config())
             let models = await warm.value
-            XCTAssertEqual(models.count, 2)
+            XCTAssertEqual(models.locales.count, 2)
+            XCTAssertEqual(models.prepared.count, 2)
             let start = ContinuousClock.now
             let candidate = try await LocalSpeech.recognize(url, config: Config(), warmup: warm)
             print(

@@ -282,3 +282,11 @@
 "Baseline for about two sentences (7 seconds of speech). Updates after three timed calls." = "Baseline for about two sentences (7 seconds of speech). Updates after three timed calls.";
 "Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls." = "Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls.";
 "Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour." = "Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour.";
+"Menu bar icon color" = "Menu bar icon color";
+"Use system color" = "Use system color";
+"Est. USD / active hr" = "Est. USD / active hr";
+"Response time" = "Response time";
+"Not enough data" = "Not enough data";
+"Baseline" = "Baseline";
+"Observed" = "Observed";
+"Per minute" = "Per minute";

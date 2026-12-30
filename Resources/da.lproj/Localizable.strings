@@ -282,3 +282,11 @@
 "Baseline for about two sentences (7 seconds of speech). Updates after three timed calls." = "Grundværdi for omtrent to sætninger (7 sekunders tale). Opdateres efter tre tidsmålte kald.";
 "Period totals may be incomplete. Vox keeps dates for the latest 5,000 calls." = "Periodens samlede tal kan være ufuldstændige. Vox gemmer datoer for de seneste 5.000 kald.";
 "Baseline assumes %@ audio input, %@ text input and %@ output tokens per active hour." = "Grundværdien antager %@ lydtokens ind, %@ teksttokens ind og %@ tokens ud pr. aktiv time.";
+"Menu bar icon color" = "Farve på menulinjeikonet";
+"Use system color" = "Brug systemfarve";
+"Est. USD / active hr" = "Ca. USD pr. aktiv time";
+"Response time" = "Svartid";
+"Not enough data" = "For få data";
+"Baseline" = "Grundværdi";
+"Observed" = "Målt";
+"Per minute" = "Minutpris";

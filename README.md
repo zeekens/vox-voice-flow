@@ -11,7 +11,7 @@ A native Swift port of [Vox](https://github.com/zeekens/vox-voice-flow) for Appl
 
 ### Keyboard and menu bar
 
-Click the yellow minimize button or press **⌘M** to send Vox to the menu bar. Closing the window also leaves Vox running. Click the waveform and choose **Open Vox** to bring it back, or **Quit Vox** to stop it. To use standard Dock minimization, turn off **Show Vox in the menu bar** in **Settings → Shortcuts & delivery**.
+Click the yellow minimize button or press **⌘M** to send Vox to the menu bar. Closing the window also leaves Vox running. Click the waveform and choose **Open Vox** to bring it back, or **Quit Vox** to stop it. In **Settings → Shortcuts & delivery → Menu bar**, choose a custom icon color or **Use system color** to restore automatic contrast. Turn off **Show Vox in the menu bar** to use standard Dock minimization.
 
 | Action | Default shortcut |
 | --- | --- |
@@ -78,7 +78,7 @@ In **Settings → Speech**, choose **OpenAI API** or **Gemini API**, save the ke
 
 Click **Test models** to send a short synthetic sample to the configured endpoint. These requests may use paid quota. For speech recognition, Vox generates a WAV file of “Blue river seven” locally and checks that the transcript contains exactly those words. It ignores case and punctuation and accepts “7” for “seven”. For post-processing it uses a fixed text prompt. It never uses your microphone, dictation history, vocabulary or custom prompts for these checks. Tests run separately from dictation history and usage totals.
 
-Only models returning the expected words appear in **Models**. When Gemini handles both stages, a model must pass both checks. A timeout or quota limit can hide a compatible model until you retry. You can still type a model ID manually. Testing never changes the saved model. Results last for this session and are cleared if the key, endpoint or required input changes.
+Only models returning the expected words appear in **Models**. Compare estimated USD per active hour and response times in the two shaded columns. Use the arrow keys and Return to choose a model, or press Escape to close the list. When Gemini handles both stages, a model must pass both checks. A timeout or quota limit can hide a compatible model until you retry. You can still type a model ID manually. Testing never changes the saved model. Results last for this session and are cleared if the key, endpoint or required input changes.
 
 The CLI equivalent is `vox probe gemini --json` or `vox probe openai --json` for untested candidates. Add `--verify` to run the API checks.
 
