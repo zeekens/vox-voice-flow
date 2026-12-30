@@ -223,8 +223,10 @@ struct WebService {
         append(
             "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.\(ext)\"\r\nContent-Type: \(Self.mime(file))\r\n\r\n"
         )
+        let trailer = "\r\n--\(boundary)--\r\n"
+        body.reserveCapacity(body.count + audio.count + trailer.utf8.count)
         body.append(audio)
-        append("\r\n--\(boundary)--\r\n")
+        append(trailer)
         let json = try await request(
             "openai", url: endpoint, body: body,
             type: "multipart/form-data; boundary=\(boundary)")
@@ -238,17 +240,34 @@ struct WebService {
         return Output(text: text, usage: usage)
     }
 
-    func gemini(_ prompt: String, file: URL? = nil, duration: Double = 0) async throws -> Output {
-        var parts: [JSON] = [["text": prompt]]
-        if let file {
-            let audio = try Self.upload(file, limit: 14_999_999, provider: "Gemini")
-            parts.append(["inlineData": ["mimeType": Self.mime(file), "data": audio.base64EncodedString()]])
+    // Encode Data directly so large recordings never pass through an intermediate
+    // base64 String or a second JSON escaping pass over every byte of audio.
+    private struct GeminiPart: Encodable {
+        struct AudioData: Encodable {
+            let mimeType: String
+            let data: Data
         }
+        var text: String?
+        var inlineData: AudioData?
+    }
+
+    static func geminiBody(_ prompt: String, file: URL?) throws -> Data {
+        var parts = [GeminiPart(text: prompt)]
+        if let file {
+            let audio = try upload(file, limit: 14_999_999, provider: "Gemini")
+            parts.append(GeminiPart(inlineData: .init(mimeType: mime(file), data: audio)))
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return try encoder.encode(["contents": [["parts": parts]]])
+    }
+
+    func gemini(_ prompt: String, file: URL? = nil, duration: Double = 0) async throws -> Output {
         let model = try ModelID.checked(config.geminiModel)
         guard !model.isEmpty, model.allSatisfy({ $0.isLetter || $0.isNumber || "-._".contains($0) }) else {
             throw VoxError("Invalid Gemini model.")
         }
-        let body = try JSONSerialization.data(withJSONObject: ["contents": [["parts": parts]]])
+        let body = try Self.geminiBody(prompt, file: file)
         let json = try await request(
             "gemini", url: Self.endpoint(Self.gemini + "/" + model + ":generateContent"), body: body)
         guard let candidate = json.objects("candidates").first else {

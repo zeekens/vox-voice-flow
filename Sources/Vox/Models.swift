@@ -138,6 +138,7 @@ struct Config: Codable, Equatable {
     var launchAtStartup = false
     // Older preferences always showed the menu bar icon.
     var menuBarIcon: Bool?
+    var menuBarColor: MenuBarColor?
     var showsMenuBarIcon: Bool {
         get { menuBarIcon ?? true }
         set { menuBarIcon = newValue }

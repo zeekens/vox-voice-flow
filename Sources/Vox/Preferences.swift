@@ -283,6 +283,9 @@ struct Preferences: View {
         }
         Section("Menu bar") {
             Toggle("Show Vox in the menu bar", isOn: $session.config.showsMenuBarIcon)
+            if session.config.showsMenuBarIcon {
+                MenuBarColorSetting(selection: $session.config.menuBarColor)
+            }
             Text("Minimize to the menu bar, then choose Open Vox from the waveform icon.")
                 .foregroundStyle(.secondary)
             Toggle(
@@ -399,22 +402,12 @@ struct APISettings: View {
             HStack {
                 TextField("Model", text: $model)
                 if let report, !report.models.isEmpty {
-                    Menu("Models") {
-                        ForEach(report.models, id: \.self) { name in
-                            let stats = summary(name)
-                            let title = name + " · " + stats.estimate.summary + " · " + stats.latency.label
-                            Button {
-                                guard validateKey(report.credential) else { return }
-                                model = name
-                            } label: {
-                                if name == model {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(verbatim: title)
-                                }
-                            }
+                    ModelPicker(models: report.models, selected: model.trimmed, summary: summary) { name in
+                        guard self.report?.credential == report.credential, validateKey(report.credential) else {
+                            return
                         }
-                    }.fixedSize()
+                        model = name
+                    }
                 }
                 if job != nil {
                     if total == 0 {
@@ -556,49 +549,5 @@ struct APISettings: View {
             token = ""
             saved = Keys.configured(provider)
         } catch { session.report(error.localizedDescription, error: true) }
-    }
-}
-
-private struct ModelRateView: View {
-    let summary: ModelStats.Summary
-    private var estimate: ModelHourlyEstimate { summary.estimate }
-    private var latency: ModelLatency { summary.latency }
-    var extraDetail: String?
-    @State private var showDetails = false
-
-    private var tint: Color {
-        switch latency.tier {
-        case .fast: .green
-        case .medium: .orange
-        case .slow: .pink
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(estimate.summary).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-            Text(latency.label)
-                .font(.caption.monospacedDigit().weight(.medium))
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(tint.opacity(0.19), in: Capsule())
-                .fixedSize()
-                .accessibilityLabel("Latency".localized + " " + latency.label)
-                .help(latency.detail)
-            Spacer(minLength: 0)
-            Button("Details") { showDetails.toggle() }
-                .buttonStyle(.borderless)
-                .popover(isPresented: $showDetails, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(estimate.summary).font(.headline)
-                        Text(estimate.details)
-                        if let extraDetail { Text(extraDetail) }
-                        Divider()
-                        Text("\(Text(latency.label).fontWeight(.semibold)) \(latency.detail)")
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(16).frame(width: 336)
-                    .foregroundStyle(.primary)
-                }
-        }
     }
 }

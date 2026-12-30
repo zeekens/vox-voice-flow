@@ -1,4 +1,5 @@
 """Offline application smoke test. All CLIs are stand-ins in a private temporary directory."""
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -52,6 +53,14 @@ for turn, line in enumerate(sys.stdin):
             break
         assert turn == 0 and "private-sample" in msg and "Superwhisper" in msg
         print('{"event":"result","result":{"status":"SUCCESS","response":"private retry"}}', flush=True)
+        continue
+    if "queued-fixture" in sys.argv and turn:
+        import time
+        token = next(value for value in ("clip-a", "clip-b", "clip-c") if value in msg)
+        reply = json.dumps({"event":"result","result":{"status":"SUCCESS","response":token}})
+        print(reply[:10], end="", flush=True)
+        time.sleep(0.04)
+        print(reply[10:], flush=True)
         continue
     if "read_file" in msg:
         path = pathlib.Path(msg.split("recording: ")[1].splitlines()[0])
@@ -192,6 +201,12 @@ print('{"text":"Hej super whisper"}')
             assert ledger.read_bytes() == saved, args
         assert cli("usage","--reset")["ok"] and cli("usage")["models"] == []
         assert cli("status")["historyCount"] == 11
+        cli("set", "agy-model", "queued-fixture")
+        clips = ["clip-a", "clip-b", "clip-c"]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            replies = list(pool.map(lambda clip: cli("process", clip, "--backend", "agy"), clips))
+        assert [reply["finalText"] for reply in replies] == clips
+        print("PASS: concurrent worker requests receive their own fragmented replies")
         cli("set", "agy-model", "reject-warmup")
         cold = subprocess.run([binary, "process", "-", "--backend", "agy", "--json"],
                               input="private-sample", text=True, env=env, capture_output=True,

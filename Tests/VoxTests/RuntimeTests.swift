@@ -18,6 +18,27 @@ final class RuntimeTests: XCTestCase {
             postProcessBackend: "none", rawText: id, finalText: id, usages: usages)
     }
 
+    func testPipeReadinessHandlesInputTimeoutAndCancellation() async throws {
+        let pipe = Pipe()
+        let input = pipe.fileHandleForReading.fileDescriptor
+        let output = pipe.fileHandleForWriting.fileDescriptor
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(20))
+        try await PipeReadiness.wait(input, until: deadline)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now, deadline)
+        let cancelled = Task { try await PipeReadiness.wait(input, until: .now + .seconds(5)) }
+        try await Task.sleep(for: .milliseconds(10))
+        cancelled.cancel()
+        do {
+            try await cancelled.value
+            XCTFail("Waiting for a pipe should be cancellable")
+        } catch is CancellationError {}
+        try await PipeReadiness.wait(output, writing: true, until: .now + .seconds(2))
+        let ready = Task { try await PipeReadiness.wait(input, until: .now + .seconds(2)) }
+        try pipe.fileHandleForWriting.write(contentsOf: Data([42]))
+        try await ready.value
+        XCTAssertEqual(try pipe.fileHandleForReading.read(upToCount: 1), Data([42]))
+    }
+
     func testDuplicateTokenBreakdownsCountEachModalityOnce() throws {
         let parts: [JSON] = [["modality": "AUDIO", "tokenCount": 200], ["modality": "TEXT", "tokenCount": 11]]
         var data: JSON = [
@@ -217,11 +238,16 @@ final class RuntimeTests: XCTestCase {
         }
         session.ledger.append(entry("test", usages: events))
         XCTAssertEqual(summary(paid).latency.medianMs, 800)
+        XCTAssertEqual(summary(paid).estimate.pickerBasis, "Observed")
+        XCTAssertTrue(summary(paid).estimate.pickerPrice.hasPrefix("$"))
+        XCTAssertEqual(summary(.unknown).estimate.pickerPrice, "Unpriced")
+        XCTAssertEqual(summary(Billing(path: .local)).estimate.pickerPrice, "$0.00")
         XCTAssertEqual(summary(paid).estimate.basis, .observed)
         XCTAssertEqual(summary(Billing(path: .local)).estimate.basis, .zeroMetered)
         XCTAssertNil(summary(paid, audio: false).latency.medianMs)
         session.ledger.resetUsage()
         XCTAssertNil(summary(paid).latency.medianMs)
+        XCTAssertEqual(summary(paid).estimate.pickerBasis, "Baseline")
         XCTAssertEqual(summary(paid).estimate.basis, .baseline)
     }
 

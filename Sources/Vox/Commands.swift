@@ -160,6 +160,42 @@ enum Commands {
     }
 }
 
+// Suspend only when a nonblocking pipe would block. The dispatch source owns
+// its duplicate until cancellation completes, even if the worker shuts down.
+enum PipeReadiness {
+    static func wait(_ fd: Int32, writing: Bool = false, until deadline: ContinuousClock.Instant) async throws {
+        try Task.checkCancellation()
+        let copy = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+        guard copy >= 0 else { throw VoxError("Cannot monitor the Antigravity stream.") }
+        let source: any DispatchSourceProtocol
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        if writing {
+            source = DispatchSource.makeWriteSource(fileDescriptor: copy, queue: queue)
+        } else {
+            source = DispatchSource.makeReadSource(fileDescriptor: copy, queue: queue)
+        }
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        source.setCancelHandler { Darwin.close(copy) }
+        source.setEventHandler {
+            source.cancel()
+            signal.finish()
+        }
+        source.activate()
+        let timeout = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            signal.finish()
+        }
+        defer {
+            timeout.cancel()
+            source.cancel()
+            signal.finish()
+        }
+        var iterator = events.makeAsyncIterator()
+        _ = await iterator.next()
+        try Task.checkCancellation()
+    }
+}
+
 // One stream per model. Keep the workspace private, rotate after eight turns
 // and close on idle. Never resubmit a prompt once it has been dispatched.
 actor AgyWorker {
@@ -173,6 +209,7 @@ actor AgyWorker {
     private var current = ""
     private var turns = 0
     private var busy = false
+    private var waiters = [AsyncStream<Void>.Continuation]()
     private var idle: Task<Void, Never>?
     var running: Bool { child?.isRunning == true }
 
@@ -191,6 +228,8 @@ actor AgyWorker {
     }
     private func release() {
         busy = false
+        for waiter in waiters { waiter.finish() }
+        waiters.removeAll()
         idle?.cancel()
         idle = Task {
             do { try await Task.sleep(for: .seconds(300)) } catch { return }
@@ -213,8 +252,10 @@ actor AgyWorker {
             if n > 0 {
                 buffer.append(contentsOf: bytes.prefix(n))
                 if buffer.count > 4 * 1024 * 1024 { throw VoxError("Antigravity response too large.") }
-            } else if n < 0 && (errno == EAGAIN || errno == EINTR) {
-                try await Task.sleep(for: .milliseconds(15))
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else if n < 0 && errno == EAGAIN {
+                try await PipeReadiness.wait(reader.fileDescriptor, until: end)
             } else {
                 throw VoxError("Antigravity stream closed.")
             }
@@ -240,8 +281,10 @@ actor AgyWorker {
             }
             if n > 0 {
                 sent += n
-            } else if n < 0 && (errno == EAGAIN || errno == EINTR) {
-                try await Task.sleep(for: .milliseconds(15))
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else if n < 0 && errno == EAGAIN {
+                try await PipeReadiness.wait(writer.fileDescriptor, writing: true, until: deadline)
             } else {
                 throw VoxError("Antigravity stream closed.")
             }
@@ -295,7 +338,16 @@ actor AgyWorker {
     }
 
     func generate(config: Config, text: String?, audio: URL?, duration: Double, scratch: URL) async throws -> Output {
-        while busy { try await Task.sleep(for: .milliseconds(25)) }
+        // A short recording can finish before the background warmup. Resume
+        // as soon as the worker is free, rechecking ownership after suspension.
+        while busy {
+            let (stream, waiter) = AsyncStream<Void>.makeStream()
+            waiters.append(waiter)
+            var iterator = stream.makeAsyncIterator()
+            _ = await iterator.next()
+            try Task.checkCancellation()
+        }
+        try Task.checkCancellation()
         busy = true
         defer { release() }
         let model = try ModelID.checked(config.agyModel, allowEmpty: true)
